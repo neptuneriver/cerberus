@@ -1,15 +1,14 @@
-# cerberus: the gatekeeper by the door
-#
-# Nothing here needs changing. What it watches is filled in on its page in Home Assistant.
+# This is the version I use with Home Assistant. I enter the lock and sensor
+# names on the Cerberus device page, so I can leave this file alone for setup.
 
 substitutions:
   name: cerberus
   friendly_name: Cerberus
 
-  # To taste
-  night_grace: 5min        # how long the door may stay open after dark before it turns red
-  day_grace: 0s            # the same by day. 0s means never
-  screen_rotation: "0"     # "180" if the board hangs upside down
+  # I can adjust the two warning timers or turn the screen around here.
+  night_grace: 5min        # Wait this long if the door is open or unlocked after dark.
+  day_grace: 0s            # 0s turns off the daytime timer.
+  screen_rotation: "0"     # I use "180" if I mount the board upside down.
 
 packages:
   board: !include common/board.yaml

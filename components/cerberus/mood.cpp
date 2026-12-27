@@ -1,4 +1,5 @@
 #include "mood.h"
+#include "animation_math.h"
 
 #include <cmath>
 #include <cstdio>
@@ -7,9 +8,6 @@
 
 namespace hound_core {
 
-static inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-static inline float lerp(float a, float b, float t) { return a + (b - a) * t; }
-static inline float ease(float t) { t = clamp01(t); return t * t * (3 - 2 * t); }
 static void ease_to(float &v, float to, float rate, float dt) { v += (to - v) * (1 - expf(-rate * dt)); }
 static void step_to(float &v, float to, float per_s, float dt) {
   const float d = per_s * dt;
@@ -32,21 +30,28 @@ const char *state_name(State s) {
 }
 
 float Mood::rnd_() {
-  this->seed_ ^= this->seed_ << 13; this->seed_ ^= this->seed_ >> 17; this->seed_ ^= this->seed_ << 5;
+  this->seed_ ^= this->seed_ << 13;
+  this->seed_ ^= this->seed_ >> 17;
+  this->seed_ ^= this->seed_ << 5;
   return (this->seed_ & 0xFFFFFF) / 16777215.0f;
 }
 
-// ---------------------------------------------------------------- what is going on
+// Which reading should the face show?
 
 State Mood::judge_(float dt) {
   const World &w = this->world_;
   const bool known = w.linked && w.lock != Lock::UNKNOWN;
-  const bool shut = known && w.lock == Lock::LOCKED && w.door != Door::OPEN;
-  const bool bolt_out = known && w.lock == Lock::LOCKED && w.door == Door::OPEN;
+  const bool locked = known && w.lock == Lock::LOCKED;
+  const bool bolt_out = locked && w.door == Door::OPEN;
+  // With no door sensor I can report the bolt, but I can't say the door is shut.
+  const bool shut = locked && !bolt_out;
 
   this->exposed_ = known && !shut ? this->exposed_ + dt : 0;
   // After dark the clock starts again, so sunset alone doesn't set off the alarm.
-  if (w.night != this->was_night_) { this->was_night_ = w.night; this->exposed_ = 0; }
+  if (w.night != this->was_night_) {
+    this->was_night_ = w.night;
+    this->exposed_ = 0;
+  }
   this->bolt_out_ = bolt_out ? this->bolt_out_ + dt : 0;
 
   if (!w.linked) return State::HOUSE_SILENT;
@@ -61,23 +66,24 @@ State Mood::judge_(float dt) {
   return State::AWAKE;
 }
 
-void Mood::strike_() {
-  this->strike_t_ = 0;
-  this->weld_age_ = -1;
+void Mood::sparks_(float x, float y, float sweep, uint8_t count) {
+  Burst &burst = this->burst_[this->next_burst_++ % MAX_BURSTS];
+  burst = Burst{x, y, 0, sweep, count, (uint8_t) (this->rnd_() * 255)};
 }
 
 void Mood::enter_(State from, State to) {
-  const bool was_blind = from == State::HOUSE_SILENT || from == State::GATE_UNSEEN;
-  if (to == State::ASLEEP && !was_blind)
-    this->strike_();
-  if (to != State::ASLEEP) { this->strike_t_ = -1; this->weld_age_ = -1; }
-  if (to != State::LOCKING) this->asked_ = to == State::ASLEEP || to == State::CAUGHT ? -1 : this->asked_;
+  // Reconnecting to a locked door is different from seeing the bolt move.
+  const bool just_locked = to == State::ASLEEP && !missing_reading_(from);
+  this->strike_t_ = just_locked ? 0 : -1;
+  this->weld_age_ = -1;
+  if (to == State::ASLEEP || to == State::CAUGHT)
+    this->asked_ = -1;
   this->in_state_ = 0;
   this->verse_ = (int) (this->rnd_() * 5);
   this->turn_ = 0;
 }
 
-// ---------------------------------------------------------------- words
+// Choosing the message
 
 void Mood::say(const char *words, float seconds) {
   strncpy(this->said_, words, MAX_LINE - 1);
@@ -93,6 +99,7 @@ void Mood::ring() {
 }
 
 const char *Mood::choose_words_() {
+  // Some lines repeat on purpose. Those messages come up more often.
   static const char *const SHUT_DAY[] = {"THE GATE|IS SHUT.", "THE BOLT|HOLDS.", "ALL IS|STILL.", "I KEEP|THE GATE.", "NOTHING|STIRS."};
   static const char *const SHUT_NIGHT[] = {"THE GATE|IS SHUT.", "THE HOUSE|SLEEPS.", "I DO NOT|SLEEP.", "THE BOLT|HOLDS.", "NIGHT IS|KEPT OUT."};
   static const char *const BOLTED[] = {"THE BOLT|IS HOME.", "THE BOLT|HOLDS.", "I KEEP|THE GATE.", "THE BOLT|IS HOME.", "THE BOLT|HOLDS."};
@@ -114,8 +121,9 @@ const char *Mood::choose_words_() {
     default: break;
   }
   if (this->held_ > 0.12f && !this->sent_) return this->state_ == State::ASLEEP ? "IT IS|LOCKED." : "HOLD TO|LOCK.";
-  if (this->asked_ >= 0) return this->asked_ < 12 ? "THE BOLT|FALLS." : "THE BOLT DID|NOT MOVE.";
-  if (this->report_ > 0) {  // worked out afresh every time, so it can't go stale
+  if (this->waiting_for_lock_()) return "THE BOLT|FALLS.";
+  if (this->asked_ >= 0) return "THE BOLT DID|NOT MOVE.";
+  if (this->report_ > 0) {  // Keep the reading current while the report is on screen.
     const char *what = w.lock != Lock::LOCKED ? "NOT LOCKED." : w.door == Door::OPEN ? "BOLT OUT,|GATE OPEN." : "LOCKED.";
     if (w.battery < 0) return what;
     snprintf(this->line_, sizeof(this->line_), "%s|BATTERY %d%%.", what, w.battery % 1000);
@@ -130,11 +138,14 @@ const char *Mood::choose_words_() {
     snprintf(this->line_, sizeof(this->line_), "THE LOCK|GROWS WEAK.|%d%% IS LEFT.", w.battery % 1000);
     return this->line_;
   }
-  if (this->state_ == State::ASLEEP) return w.door == Door::SHUT ? (w.night ? SHUT_NIGHT[v] : SHUT_DAY[v]) : BOLTED[v];
+  if (this->state_ == State::ASLEEP) {
+    if (w.door != Door::SHUT) return BOLTED[v];
+    return w.night ? SHUT_NIGHT[v] : SHUT_DAY[v];
+  }
   return w.door == Door::OPEN ? OPEN[v] : DRAWN[v];
 }
 
-// ---------------------------------------------------------------- the button
+// A tap asks for a report. A hold can ask Home Assistant to lock once.
 
 bool Mood::press(bool down, float dt) {
   bool lock_now = false;
@@ -142,8 +153,11 @@ bool Mood::press(bool down, float dt) {
     this->held_ += dt;
     if (!this->sent_ && this->held_ >= this->settings.hold_time) {
       this->sent_ = true;
-      // It can only ever lock, and only when there is a lock to speak to.
-      if (!this->blind() && this->world_.lock != Lock::LOCKED) { lock_now = true; this->asked_ = 0; }
+      // This sends a request. I still wait for the lock to confirm it.
+      if (!this->blind() && this->world_.lock != Lock::LOCKED) {
+        lock_now = true;
+        this->asked_ = 0;
+      }
     }
   } else {
     if (this->down_ && !this->sent_ && this->held_ > 0.03f && this->held_ < 0.6f && !this->blind()) {
@@ -157,7 +171,7 @@ bool Mood::press(bool down, float dt) {
   return lock_now;
 }
 
-// ---------------------------------------------------------------- eyes that seem alive
+// Eye movement and blinking
 
 void Mood::look_(Gaze &g, float dt, float reach_x, float reach_y, float calm) {
   g.wait -= dt;
@@ -216,7 +230,12 @@ void Mood::tick(float dt, Pose &p) {
     if (blind) this->visitor_left_ = 0;
   }
   this->since_visitor_ += dt;
-  if (this->asked_ >= 0) { this->asked_ += dt; if (this->asked_ > 17) this->asked_ = -1; }
+  // After 12 seconds I show the failed request for another five seconds.
+  if (this->asked_ >= 0) {
+    this->asked_ += dt;
+    if (this->asked_ > 17)
+      this->asked_ = -1;
+  }
   if (this->peek_ > 0) this->peek_ -= dt;
   if (this->report_ > 0) this->report_ -= dt;
 
@@ -227,7 +246,8 @@ void Mood::tick(float dt, Pose &p) {
   const float heat = this->state_ == State::LEFT_OPEN ? 0.42f + 0.50f * clamp01(since / 90)
                      : this->state_ == State::BOLT_OUT || this->state_ == State::CAUGHT ? 0.62f : 0;
   ease_to(this->heat_, heat, heat > this->heat_ ? 0.9f : 1.6f, dt);
-  const float throb = alarm ? 0.09f * sinf(t * 3.3f) : 0;
+  const float pulse = alarm ? sinf(t * 3.3f) : 0;
+  const float throb = 0.09f * pulse;
   ease_to(this->ambient_, blind ? 0.86f : alarm ? 0.55f : w.night ? 0.62f : 1.0f, 1.6f, dt);
 
   // The bolt.
@@ -239,15 +259,15 @@ void Mood::tick(float dt, Pose &p) {
       this->strike_t_ += dt;
       bolt += dt / 0.20f;
       if (bolt >= 1 && this->bolt_ < 1) {  // home, with a blow
-        this->flash_ = 1; this->bolt_glow_ = 1;
-        Burst &b = this->burst_[this->next_burst_++ % MAX_BURSTS];
-        b = Burst{27, 206, 0, 0, 34, (uint8_t) (this->rnd_() * 255)};
+        this->flash_ = 1;
+        this->bolt_glow_ = 1;
+        this->sparks_(27, 206, 0, 34);
       }
       if (bolt > 1) bolt = 1;
     } else {
       step_to(bolt, 1, 1.6f, dt);
     }
-  } else if (this->state_ == State::LOCKING || (this->asked_ >= 0 && this->asked_ < 12 && !alarm && !blind)) {
+  } else if (this->state_ == State::LOCKING || (this->waiting_for_lock_() && !alarm && !blind)) {
     ease_to(bolt, 0.80f, 1.5f, dt);
   } else if (this->state_ == State::UNLOCKING) {
     ease_to(bolt, 0.15f, 3.0f, dt);
@@ -277,15 +297,15 @@ void Mood::tick(float dt, Pose &p) {
     case State::LEFT_OPEN: case State::BOLT_OUT: case State::CAUGHT: want = 1.04f; rate = 9; break;
     default: want = 0.96f; rate = since < 1.2f ? 5.5f : 9; break;
   }
-  if (this->state_ == State::AWAKE && this->asked_ >= 0 && this->asked_ < 12) want = 0.45f;
+  if (this->state_ == State::AWAKE && this->waiting_for_lock_()) want = 0.45f;
   want = lerp(want, 0.16f, hold);
   if (this->state_ == State::ASLEEP && this->peek_ > 0 && !slam) { want = 0.30f; rate = 9; }
   if (slam) {
     if (this->strike_t_ > 0.24f) step_to(a.open, 0, 9.5f, dt);
     if (a.open <= 0 && this->weld_age_ < 0 && this->strike_t_ < 3) {  // the lids meet and are welded shut
-      this->weld_age_ = 0; this->flash_ = 1;
-      Burst &b = this->burst_[this->next_burst_++ % MAX_BURSTS];
-      b = Burst{18, 109, 0, 390, 58, (uint8_t) (this->rnd_() * 255)};
+      this->weld_age_ = 0;
+      this->flash_ = 1;
+      this->sparks_(18, 109, 390, 58);
     }
     if (this->strike_t_ > 7.5f) this->strike_t_ = -1;
   } else {
@@ -321,33 +341,19 @@ void Mood::tick(float dt, Pose &p) {
   if (this->state_ == State::ASLEEP) ember = 0.36f + 0.13f * sinf(t * 1.15f) - 0.10f * ease(1 - since / 6);
   if (this->state_ == State::UNLOCKING) ember = 0.45f + 0.5f * clamp01(since / 0.8f);
 
-  // Words. The old ones cool away before the new ones are struck.
-  if (this->said_left_ > 0 && !alarm && !blind) this->said_left_ -= dt;
-  this->turn_ += dt;
-  if (this->turn_ > 75) { this->turn_ = 0; this->verse_++; }
-  if (!(slam && this->strike_t_ < 0.9f)) {
-    const char *c = this->choose_words_();
-    if (strcmp(c, this->next_words_) != 0) { strncpy(this->next_words_, c, MAX_LINE - 1); }
-  }
-  if (strcmp(this->next_words_, this->words_) != 0) {
-    step_to(this->words_fade_, 0, 2.6f, dt);
-    if (this->words_fade_ <= 0) { strncpy(this->words_, this->next_words_, MAX_LINE - 1); this->words_age_ = 0; this->words_fade_ = 1; }
-  } else {
-    this->words_fade_ = 1;
-    this->words_age_ += dt;
-    if (this->words_age_ > 1000) this->words_age_ = 1000;
-  }
+  this->update_words_(dt, alarm || blind, slam && this->strike_t_ < 0.9f);
 
   for (Burst &b : this->burst_)
     if (b.age >= 0) { b.age += dt; if (b.age > 2) b.age = -1; }
 
-  // ------------------------------------------------ hand it to the face
+  // Copy the finished frame so the drawing task can release the shared data.
   p.time = t;
-  Gaze *g[3] = {&a, &d, &v};
   for (int k = 0; k < 3; k++) {
     EyePose &e = p.eye[k];
-    e.open = g[k]->open * (blind ? 1 : lid(g[k]->blink));
-    e.gx = g[k]->x; e.gy = g[k]->y;
+    const Gaze &g = this->gaze_[k];
+    e.open = g.open * (blind ? 1 : lid(g.blink));
+    e.gx = g.x;
+    e.gy = g.y;
     e.pupil = this->pupil_;
     e.fire = clamp01(this->fire_[k] + (blind ? 0 : flick));
   }
@@ -359,7 +365,7 @@ void Mood::tick(float dt, Pose &p) {
   p.weld_age = this->weld_age_;
   memcpy(p.words, this->words_, MAX_LINE);
   p.words_age = this->words_age_; p.words_fade = ease(this->words_fade_);
-  p.words_heat = alarm ? 0.80f + 0.20f * sinf(t * 3.3f) : 0;
+  p.words_heat = alarm ? 0.80f + 0.20f * pulse : 0;
   for (int i = 0; i < MAX_BURSTS; i++) p.burst[i] = this->burst_[i];
   p.ring = this->ring_;
   // Two strokes, high and low, and the whole mask trembles with each.
@@ -368,19 +374,89 @@ void Mood::tick(float dt, Pose &p) {
   const float jolt = fmaxf(this->flash_ > 0.12f ? this->flash_ * 3.2f : 0, stroke > 0.25f ? stroke * 2.0f : 0);
   p.shake_x = (int8_t) lroundf(jolt * sinf(t * 91)); p.shake_y = (int8_t) lroundf(jolt * cosf(t * 77));
 
-  // ------------------------------------------------ the small light, and how much to call out
-  float r, gr, b;
-  if (blind) { r = 0.0f; gr = 0.05f; b = 0.03f; }
-  else if (alarm) { const float k = 0.35f + 0.65f * ease(0.5f + 0.5f * sinf(t * 3.3f)); r = k; gr = 0.03f * k; b = 0; }
-  else if (this->visitor()) { const float k = 0.45f + 0.35f * ease(0.5f + 0.5f * sinf(t * 5)); r = k; gr = 0.50f * k; b = 0.12f * k; }
-  else if (this->state_ == State::ASLEEP) { const float k = 0.045f + 0.035f * sinf(t * 1.15f); r = k; gr = 0.30f * k; b = 0; }
-  else { const float k = 0.34f + flick; r = k; gr = 0.36f * k; b = 0.02f * k; }
-  const float f = fmaxf(this->flash_, stroke);
-  this->led_[0] = clamp01(r + f); this->led_[1] = clamp01(gr + 0.62f * f); this->led_[2] = clamp01(b + 0.25f * f);
-  ease_to(this->attention_, alarm || this->ring_ >= 0 ? 1 : this->visitor() || this->peek_ > 0 ? 0.75f : this->weld_age_ >= 0 && this->weld_age_ < 3 ? 0.6f : hold > 0 ? 0.6f : 0, 4, dt);
+  this->update_light_(pulse, flick, stroke, hold, dt);
 
-  const bool still = this->words_age_ > 6.5f && this->words_fade_ >= 1 && this->ring_ < 0 && this->strike_t_ < 0 && this->bolt_glow_ < 0.02f;
-  this->pace_ = blind ? (still && this->cold_ >= 1 ? 2 : 24) : this->state_ == State::ASLEEP && still && this->peek_ <= 0 && !this->visitor() ? 12 : 30;
+  const bool still = this->words_age_ > 6.5f && this->words_fade_ >= 1 && this->ring_ < 0 &&
+                     this->strike_t_ < 0 && this->bolt_glow_ < 0.02f;
+  if (blind)
+    this->pace_ = still && this->cold_ >= 1 ? 2 : 24;
+  else if (this->state_ == State::ASLEEP && still && this->peek_ <= 0 && !this->visitor())
+    this->pace_ = 12;
+  else
+    this->pace_ = 30;
+}
+
+void Mood::update_words_(float dt, bool paused, bool striking) {
+  // An alarm or a lost connection pauses the timer on my own message.
+  if (this->said_left_ > 0 && !paused)
+    this->said_left_ -= dt;
+  this->turn_ += dt;
+  if (this->turn_ > 75) {
+    this->turn_ = 0;
+    this->verse_++;
+  }
+
+  if (!striking) {
+    const char *next = this->choose_words_();
+    if (strcmp(next, this->next_words_) != 0) {
+      strncpy(this->next_words_, next, MAX_LINE - 1);
+      this->next_words_[MAX_LINE - 1] = 0;
+    }
+  }
+  if (strcmp(this->next_words_, this->words_) == 0) {
+    this->words_fade_ = 1;
+    this->words_age_ = fminf(1000, this->words_age_ + dt);
+    return;
+  }
+
+  // Let the old letters fade before drawing the new ones.
+  step_to(this->words_fade_, 0, 2.6f, dt);
+  if (this->words_fade_ <= 0) {
+    memcpy(this->words_, this->next_words_, MAX_LINE);
+    this->words_age_ = 0;
+    this->words_fade_ = 1;
+  }
+}
+
+void Mood::update_light_(float pulse, float flick, float stroke, float hold, float dt) {
+  const float t = this->time_;
+  float red, green, blue;
+  if (this->blind()) {
+    red = 0;
+    green = 0.05f;
+    blue = 0.03f;
+  } else if (this->alarm()) {
+    red = 0.35f + 0.65f * ease(0.5f + 0.5f * pulse);
+    green = 0.03f * red;
+    blue = 0;
+  } else if (this->visitor()) {
+    red = 0.45f + 0.35f * ease(0.5f + 0.5f * sinf(t * 5));
+    green = 0.50f * red;
+    blue = 0.12f * red;
+  } else if (this->state_ == State::ASLEEP) {
+    red = 0.045f + 0.035f * sinf(t * 1.15f);
+    green = 0.30f * red;
+    blue = 0;
+  } else {
+    red = 0.34f + flick;
+    green = 0.36f * red;
+    blue = 0.02f * red;
+  }
+  const float flash = fmaxf(this->flash_, stroke);
+  this->led_[0] = clamp01(red + flash);
+  this->led_[1] = clamp01(green + 0.62f * flash);
+  this->led_[2] = clamp01(blue + 0.25f * flash);
+
+  // The bell and alarms get full brightness, even if I've dimmed the screen.
+  const bool fresh_weld = this->weld_age_ >= 0 && this->weld_age_ < 3;
+  float target = 0;
+  if (this->alarm() || this->ring_ >= 0)
+    target = 1;
+  else if (this->visitor() || this->peek_ > 0)
+    target = 0.75f;
+  else if (fresh_weld || hold > 0)
+    target = 0.6f;
+  ease_to(this->attention_, target, 4, dt);
 }
 
 }  // namespace hound_core

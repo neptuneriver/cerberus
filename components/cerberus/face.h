@@ -1,8 +1,5 @@
-// cerberus: the face.
-//
-// Everything on the screen is worked out here, by the board itself: there are no pictures.
-// This file and face.cpp know nothing about ESPHome, so the same code runs on the board,
-// in the browser preview and in the tests.
+// I pass one frame's worth of positions and colors to Face. It draws the pixels
+// without needing ESPHome, so I can run the same code on my computer and the board.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -63,17 +60,17 @@ class Face {
   using Release = void (*)(void *);
   using Progress = void (*)(void *who, float done);  // called now and then while forging, 0 to 1
 
-  // Forges the mask, which takes the board a few seconds.
+  // I build the metal, eyes and lettering tables once when the board starts.
   // `big` hands out the large tables, `fast` the small busy ones.
   bool begin(Alloc big, Alloc fast, Release release, Progress progress = nullptr, void *who = nullptr);
 
-  // Gets a frame ready. Afterwards only the rows from first_row() to last_row() need drawing.
+  // I only send the rows that changed. If changed() is true, both endpoints count.
   void prepare(const Pose &pose);
   bool changed() const { return this->row0_ <= this->row1_; }
   int first_row() const { return this->row0_; }
   int last_row() const { return this->row1_; }
   void redraw_all() { this->full_ = true; }
-  int letters() const { return this->letters_; }  // how many letters the words came to
+  int letters() const { return this->letters_; }  // Number of visible letters in this frame
 
   // Draws one row of W pixels, RGB565, with the bytes swapped if the screen wants that.
   void row(int y, uint16_t *out, bool swap);
@@ -104,10 +101,10 @@ class Face {
   struct Spark { int16_t x, next; uint32_t c; };
 
   bool forge_(Alloc big, Release release, Progress progress, void *who);
-  void make_eye_(Eye &e, Alloc big, Alloc fast);
+  bool make_eye_(Eye &e, Alloc big, Alloc fast);
   void make_iris_();
   void relight_(const Pose &p);
-  void palettes_();
+  void update_iris_colors_();
   void place_words_(const Pose &p);
   void place_sparks_(const Pose &p);
   void eye_row_(const Eye &e, int y, uint32_t *line);
@@ -116,7 +113,7 @@ class Face {
   void ring_row_(int y, uint32_t *line);
   void demo_row_(int y, uint32_t *line);
 
-  Eye eye_[3];
+  Eye eye_[3]{};  // The first frame compares each eye with its previous position.
   uint32_t *metal_ = nullptr;      // the mask in the present light
   uint32_t *bronze_ = nullptr;     // under full light
   uint32_t *green_ = nullptr;      // the same, gone green
@@ -148,7 +145,6 @@ class Face {
   struct Letter { const uint8_t *alpha; int16_t x, y; uint8_t w, h; uint8_t heat; uint8_t ink; };
   Letter letter_[MAX_LETTERS];
   int letters_ = 0;
-  int words_y0_ = 0, words_y1_ = 0;
   uint32_t ink_ = 0;
 
   static constexpr int MAX_SPARKS = 288;

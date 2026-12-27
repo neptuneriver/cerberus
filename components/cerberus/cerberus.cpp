@@ -32,8 +32,8 @@ using ::hound_core::World;
 
 static constexpr int STRIP = 10;  // rows sent to the screen at a time
 static constexpr float STORY_NIGHT_GRACE = 3;
-static constexpr uint32_t SILENCE_MS = 35000;  // three heartbeats missed
-static constexpr uint32_t RENAMED_MS = 8000;   // time to fill in the other boxes too
+static constexpr uint32_t SILENCE_MS = 35000;  // Allow for three missed replies and a little extra time.
+static constexpr uint32_t RENAMED_MS = 8000;   // Give me time to fill in the other boxes before restarting.
 
 static void *take_big(size_t n) { return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 static void *take_fast(size_t n) {
@@ -59,7 +59,7 @@ void Cerberus::setup() {
   if (this->backlight_ != nullptr)
     this->backlight_->set_level(0);  // dark until there is something to see
   this->mutex_ = xSemaphoreCreateMutex();
-  // Core 0, just above idle: the radio always goes first, and ESPHome keeps core 1.
+  // I give drawing a low priority on core 0 so the radio can go first. ESPHome keeps core 1.
   if (this->mutex_ == nullptr ||
       xTaskCreatePinnedToCore(task_, "cerberus", 8192, this, 1, &this->task_handle_, 0) != pdPASS)
     this->mark_failed();
@@ -79,10 +79,10 @@ void Cerberus::dump_config() {
     ESP_LOGE(TAG, "  Not enough memory for the face. Is psram: set up?");
 }
 
-// ---------------------------------------------------------------- listening
+// Readings from Home Assistant
 
 #ifdef USE_CERBERUS_WATCH
-static std::string tidy(const std::string &typed) {  // as Home Assistant writes names: small letters, no spaces
+static std::string tidy(const std::string &typed) {  // Ignore capitals and stray spaces in a pasted ID.
   std::string s;
   for (char c : typed)
     if (c > ' ')
@@ -96,8 +96,8 @@ void Cerberus::watch_(Topic topic, text::Text *box) {
     const std::string name = tidy(typed);
     if (!this->listening_ || name == this->name_[topic])
       return;
-    // Home Assistant is told what to report when it connects, so a new name takes a fresh start.
-    // Until then nothing from the old one counts.
+    // The board requests its readings when it connects. Clear the old ones
+    // now, then restart once I've finished changing the names.
     this->name_[topic] = name;
     this->forget_();
     ESP_LOGI(TAG, "New name, starting again in a moment");
@@ -120,7 +120,8 @@ void Cerberus::ask_(Topic topic) {
 void Cerberus::hear_(Topic topic, const std::string &x) {
   this->last_word_ = millis();
   this->heard_[topic] = x;
-  // A doorbell shows the time of its last ring, or says "on". The first thing it says is old news.
+  // A doorbell can send a timestamp or an on/off reading. I save the first value
+  // without ringing, or a restart could replay the last visitor's doorbell.
   if (topic == DOORBELL && x != "unavailable") {
     this->rang_ = this->rang_ || (!this->last_ring_.empty() && x != this->last_ring_ && x != "off" && x != "unknown");
     this->last_ring_ = x;
@@ -128,7 +129,7 @@ void Cerberus::hear_(Topic topic, const std::string &x) {
 }
 
 #ifdef USE_CERBERUS_HEARTBEAT
-// ESPHome asks Home Assistant for the time every few seconds. The answer proves that it is alive.
+// Each time update confirms that Home Assistant is still answering.
 void Cerberus::set_heartbeat(time::RealTimeClock *t) {
   this->has_heartbeat_ = true;
   t->add_on_time_sync_callback([this]() { this->last_word_ = millis(); });
@@ -166,7 +167,7 @@ World Cerberus::world_now_() {
     this->forget_();
     return w;
   }
-  // A computer that dies doesn't say goodbye, and the connection looks fine for minutes.
+  // If the computer loses power, the connection can look healthy long after the last reply.
   if (this->has_heartbeat_ && millis() - this->last_word_ > SILENCE_MS)
     return w;
   w.linked = true;
@@ -206,7 +207,7 @@ void Cerberus::loop() {
 
   const bool down = this->button_ != nullptr && this->button_->state;
   const bool telling = this->telling();
-  if (telling != this->sign_) {  // the story and the real door never mix: it starts out knowing nothing
+  if (telling != this->sign_) {  // Never carry a demo reading over to the real door.
     xSemaphoreTake(this->mutex_, portMAX_DELAY);
     const auto settings = this->mood_.settings;
     this->mood_ = ::hound_core::Mood();
@@ -216,7 +217,7 @@ void Cerberus::loop() {
   }
   bool next = false;
   if (telling) {
-    // In its story a press turns the page, and five seconds swap red and blue for screens wired that way.
+    // In the demo, I tap to skip a scene or hold for five seconds to swap red and blue.
     if (down) {
       this->held_ms_ += (uint32_t) (dt * 1000);
       if (this->held_ms_ > 5000 && !this->swapped_this_hold_) {
@@ -262,7 +263,7 @@ void Cerberus::loop() {
     this->lock_request_.trigger();
   }
 
-  // What Home Assistant gets to see. The story stays out of it.
+  // Only send changes from the real door to Home Assistant.
   if (!telling && this->forged_ && (!this->told_ || state != this->told_state_ || alarm != this->told_alarm_)) {
     this->told_ = true;
     this->told_state_ = state;
@@ -274,7 +275,7 @@ void Cerberus::loop() {
       this->alarm_sensor_->publish_state(alarm);
   }
 
-  // The screen's own light, and the little one on the back.
+  // I can dim the screen separately from the little light on the back.
   if (this->backlight_ != nullptr && this->seen_) {
     const float set = w.night ? this->night_brightness_ : this->brightness_;
     float level = set + (1 - set) * attention;
@@ -319,11 +320,11 @@ void Cerberus::loop() {
   }
 }
 
-// ---------------------------------------------------------------- drawing, on the other core
+// Drawing on core 0
 
 void Cerberus::task_(void *self) { static_cast<Cerberus *>(self)->draw_forever_(); }
 
-// While the mask is being forged, a line of ember grows across the dark screen.
+// The glowing line shows how far the board has gotten drawing the mask at startup.
 void Cerberus::forging_(void *self, float done) {
   auto *me = static_cast<Cerberus *>(self);
   const int reach = (int) (56 * done);
@@ -390,7 +391,7 @@ void Cerberus::draw_forever_() {
     const uint32_t spent = (uint32_t) ((esp_timer_get_time() - start) / 1000);
     this->frames_ = this->frames_ + 1;
     this->busy_ms_ = this->busy_ms_ + spent;
-    // Always leave some time over, even when a frame ran late.
+    // A slow frame still needs to leave time for the other tasks.
     const int wait = 1000 / pace - (int) spent;
     vTaskDelay(pdMS_TO_TICKS(wait > 3 ? wait : 3));
   }

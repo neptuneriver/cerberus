@@ -1,6 +1,6 @@
 CORE = components/cerberus
 .PHONY: test clean
-# Checks the logic and the drawing on your own computer.
+# I can test the lock readings and the pictures without plugging in the board.
 test:
 	@mkdir -p build
 	@$(CXX) -std=c++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I$(CORE) \

@@ -1,7 +1,5 @@
-// cerberus: the part that knows ESPHome.
-//
-// Two jobs run side by side. ESPHome's own loop listens to Home Assistant and relays the
-// lock's Bluetooth. A task on the other core draws, so the eyes never hold the lock up.
+// I let ESPHome listen to Home Assistant and relay Bluetooth on one core.
+// The other core draws the face, so a slow frame won't hold up the radio.
 #pragma once
 
 #include "esphome/core/automation.h"
@@ -46,7 +44,7 @@ class Cerberus : public Component {
 #endif
   void set_button(binary_sensor::BinarySensor *b) { this->button_ = b; }
 #ifdef USE_CERBERUS_WATCH
-  // The boxes in Home Assistant that say what to watch. Each remembers what was typed into it.
+  // Each box remembers the entity ID I entered on the device page.
   void set_watch_lock(text::Text *box) { this->watch_(LOCK, box); }
   void set_watch_door(text::Text *box) { this->watch_(DOOR, box); }
   void set_watch_person(text::Text *box) { this->watch_(PERSON, box); }
@@ -62,15 +60,14 @@ class Cerberus : public Component {
   void set_day_grace(uint32_t s) { this->mood_.settings.day_grace = s; }
   Trigger<> *get_lock_request_trigger() { return &this->lock_request_; }
 
-  // For the YAML file
-  // It tells its story until it knows which lock to watch.
+  // With no lock ID, I show the demo and keep its readings out of Home Assistant.
   bool telling() const { return this->name_[LOCK].empty(); }
   const std::string &lock_name() const { return this->name_[LOCK]; }
   void set_brightness(float v) { this->brightness_ = v; }              // 0 to 1
   void set_night_brightness(float v) { this->night_brightness_ = v; }  // 0 to 1
   void set_little_light_on(bool on) { this->little_light_on_ = on; }
   void say(const std::string &words, int seconds);
-  // Home Assistant came or went. What it said is forgotten the moment it goes.
+  // Drop the saved readings when the last Home Assistant client disconnects.
   void client(const std::string &name, bool here);
 
  protected:
@@ -107,7 +104,7 @@ class Cerberus : public Component {
   uint32_t last_word_{0};  // when it last said anything at all
   bool has_heartbeat_{false};
 
-  // Shared with the drawing task, always behind the mutex
+  // The main loop and drawing task take turns using Mood. The mutex protects it.
   SemaphoreHandle_t mutex_{nullptr};
   ::hound_core::Mood mood_;
 

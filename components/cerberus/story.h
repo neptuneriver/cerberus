@@ -1,45 +1,63 @@
-// cerberus: the story it tells until it knows which lock to watch. Every face is in it.
+// The demo feeds the same drawing code as a real door. Only the readings change.
 #pragma once
+
 #include "mood.h"
 
 namespace hound_core {
 
 class Story {
  public:
-  // Moves the story on and says what the world looks like. `next` skips to the next scene.
+  // A tap skips ahead. Otherwise each scene runs for the time in the first column.
   World tick(float dt, bool next) {
-    static const Scene SCENES[] = {
-        // seconds, linked, lock, door, visitor, night, bell
-        {4.5f, false, Lock::UNKNOWN, Door::UNKNOWN, false, false, false},   // no word from the house
-        {8.0f, true, Lock::LOCKED, Door::SHUT, false, false, false},        // sees, and is locked
-        {5.0f, true, Lock::LOCKED, Door::SHUT, true, false, false},         // someone outside
-        {9.0f, true, Lock::LOCKED, Door::SHUT, true, false, true},          // and they ring
-        {1.2f, true, Lock::UNLOCKING, Door::SHUT, false, false, false},
-        {8.0f, true, Lock::UNLOCKED, Door::SHUT, false, false, false},
-        {7.0f, true, Lock::UNLOCKED, Door::OPEN, false, false, false},
-        {1.5f, true, Lock::UNLOCKED, Door::SHUT, false, false, false},
-        {1.1f, true, Lock::LOCKING, Door::SHUT, false, false, false},
-        {11.0f, true, Lock::LOCKED, Door::SHUT, false, false, false},       // the weld
-        {24.0f, true, Lock::UNLOCKED, Door::OPEN, false, true, false},      // left open after dark
-        {8.0f, true, Lock::LOCKED, Door::SHUT, false, true, false},
-        {8.0f, true, Lock::JAMMED, Door::SHUT, false, true, false},
-        {7.0f, true, Lock::UNKNOWN, Door::UNKNOWN, false, false, false},    // the lock doesn't answer
+    static constexpr World locked{true, Lock::LOCKED, Door::SHUT};
+    static constexpr World visitor{true, Lock::LOCKED, Door::SHUT, true};
+    static constexpr World unlocked{true, Lock::UNLOCKED, Door::SHUT};
+    static constexpr World open{true, Lock::UNLOCKED, Door::OPEN};
+    static constexpr Scene scenes[] = {
+        {4.5f, {}},  // Home Assistant hasn't connected yet.
+        {8.0f, locked},
+        {5.0f, visitor},
+        {9.0f, visitor, true},  // Same visitor, now ringing the bell.
+        {1.2f, {true, Lock::UNLOCKING, Door::SHUT}},
+        {8.0f, unlocked},
+        {7.0f, open},
+        {1.5f, unlocked},
+        {1.1f, {true, Lock::LOCKING, Door::SHUT}},
+        {11.0f, locked},
+        {24.0f, {true, Lock::UNLOCKED, Door::OPEN, false, true}},  // Left open after dark.
+        {8.0f, {true, Lock::LOCKED, Door::SHUT, false, true}},
+        {8.0f, {true, Lock::JAMMED, Door::SHUT, false, true}},
+        {7.0f, {true, Lock::UNKNOWN}},  // Home Assistant is back, but the lock isn't answering.
     };
-    constexpr int COUNT = sizeof(SCENES) / sizeof(SCENES[0]);
-    this->t_ += dt;
-    if (next || this->t_ > SCENES[this->i_].seconds) { this->i_ = (this->i_ + 1) % COUNT; this->t_ = 0; this->bell_ = SCENES[this->i_].bell; }
-    const Scene &s = SCENES[this->i_];
-    World w;
-    w.linked = s.linked; w.lock = s.lock; w.door = s.door; w.visitor = s.visitor; w.night = s.night; w.battery = 84;
-    return w;
+    constexpr int count = sizeof(scenes) / sizeof(scenes[0]);
+    this->elapsed_ += dt;
+    if (next || this->elapsed_ > scenes[this->index_].seconds) {
+      this->index_ = (this->index_ + 1) % count;
+      this->elapsed_ = 0;
+      this->bell_ = scenes[this->index_].bell;
+    }
+
+    World world = scenes[this->index_].world;
+    world.battery = 84;  // Sample reading for the whole demo.
+    return world;
   }
-  // True once, when someone in the story presses the doorbell.
-  bool rang() { const bool r = this->bell_; this->bell_ = false; return r; }
+
+  // A single doorbell press should only make one ring, even over many frames.
+  bool rang() {
+    const bool rang = this->bell_;
+    this->bell_ = false;
+    return rang;
+  }
 
  private:
-  struct Scene { float seconds; bool linked; Lock lock; Door door; bool visitor, night, bell; };
-  int i_ = 0;
-  float t_ = 0;
+  struct Scene {
+    float seconds;
+    World world;
+    bool bell = false;
+  };
+
+  int index_ = 0;
+  float elapsed_ = 0;
   bool bell_ = false;
 };
 

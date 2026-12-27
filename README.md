@@ -1,43 +1,63 @@
-# cerberus
+# Cerberus
 
-A bronze gatekeeper with three eyes for the Waveshare ESP32-S3-LCD-1.47. It shows what a door
-and its Yale lock are doing, and carries the lock's Bluetooth to Home Assistant.
+I built Cerberus so I could glance at one little screen and answer two questions. Did I close the door? Did I lock it?
 
-| Part | Means |
+It’s easy to mix those up. I can turn the deadbolt while the door is wide open. The lock will tell me the bolt moved, and it’ll be right. To know whether the door actually closed, I need a second reading from a door sensor.
+
+So I gave my little bronze gatekeeper three eyes. The big one watches my Yale lock, the one on the left watches the door, and the one on the right watches for someone outside.
+
+![Four screens drawn by Cerberus. The door is closed and locked, the door is open, the lock is jammed, and the lock has stopped answering.](docs/cerberus-states.png)
+
+*From left to right, I’m seeing a closed and locked door, an open door, a jammed lock, and a lock that isn’t answering. I used sample readings to draw these screens.*
+
+I’m using a **Waveshare ESP32-S3-LCD-1.47**. It’s a tiny computer with a screen and a button. It draws the whole bronze face itself, so I don’t need an SD card. It also relays Bluetooth between my lock and Home Assistant, the software I use to run my smart home.
+
+## How I read the face
+
+| What I see | What it tells me |
 | --- | --- |
-| The great eye | The lock. Welded shut is locked, open is unlocked |
-| The left eye | Opens while the door itself stands open |
-| The right eye | Opens when the camera sees a person outside |
-| Rings of light | Someone pressed the doorbell |
-| The bolt | Slides home as the lock turns |
-| Red-hot metal | Needs you: left open after dark, jammed, or the bolt thrown while the door is open |
-| A green statue with blank eyes | It has lost touch, so it claims nothing |
+| The big eye looks welded shut | The lock reports that the bolt is out. I need a door sensor to confirm the door is shut too. |
+| The big eye is open | I check the bolt and the message. The door may be unlocked or open. |
+| The little eye on the left opens | The door sensor says the door is open. |
+| The little eye on the right opens | The camera saw someone, or someone rang the bell. The eye stays open for a little while afterward. |
+| Rings of light spread across the bronze | Someone pressed the doorbell. |
+| The bolt slides across the screen | I can follow the lock as it turns. |
+| The bronze turns red | The lock jammed, the bolt is out with the door open, or I’ve left the door open or unlocked too long. |
+| The face turns green and the eyes go blank | I’ve lost a reading. I check the message to see which connection needs attention. |
 
-Two rules are built in:
+### What if the last reading said “locked”?
 
-- **It never shows "locked" on a guess.** No answer means the green statue. Even if Home Assistant's
-  computer dies without warning, it notices within about half a minute. It only knows what Home Assistant
-  knows, though, so do the check at the end of step 4.
-- **The button can lock the door. Nothing in here can unlock it.**
+If Home Assistant disconnects, Cerberus stops using that reading. But what if the computer running Home Assistant loses power and never gets a chance to say goodbye?
 
-You don't need an SD card. Every pixel is worked out by the board itself.
+Every 10 seconds, Cerberus asks Home Assistant for the time. After about 35 seconds with no word back, the face turns green. A reply tells me Home Assistant is still there. It can’t tell me if the lock missed a turn of the bolt. That’s why I do the [hand test in Step 4](#how-i-check-the-lock).
 
-## 1. See it now (nothing to install)
+**The button can ask Home Assistant to lock the door.** There’s no unlock command in this project. I keep the board indoors, somewhere people outside can’t read it through a window.
 
-1. Take out the SD card and peel off the film with the green tab.
-2. Plug the board into your computer.
-3. In Chrome, open https://web.esphome.io and choose **Connect**. Pick **USB JTAG/serial debug unit**.
-4. Choose **Install**, then the file `firmware/cerberus-demo.bin`. This replaces whatever is on the board now.
+## 1. Try the demo
 
-The screen shows a growing line of ember for a few seconds, then tells its story: every face, one after the
-other. It says DEMO at the top, because it isn't looking at a real door.
+I’d start here if I just wanted to see the face. All I need is the board, a USB cable that carries data, and Chrome. I can skip to [Step 2](#2-connect-the-board-to-wi-fi) if I’m ready to use my own lock.
 
-- **Next scene:** press the small button on the left (screen facing you, plug at the bottom).
-- **Bronze looks blue?** Hold that button for 5 seconds. It swaps red and blue and remembers it.
-- **Board doesn't show up in Chrome?** Hold that button while you plug the board in, then try again.
-- **Screen stays dark afterwards?** Unplug the board and plug it back in.
+**Installing the demo replaces the program currently on the board.** The demo file has no Wi-Fi, Bluetooth, or Home Assistant settings.
 
-## 2. Put it on your network
+1. I take out the SD card if there’s one in the slot and peel off the screen film with the green tab.
+2. I plug the board into my computer.
+3. In Chrome, I open [ESPHome Web](https://web.esphome.io), choose **Connect**, and pick **USB JTAG/serial debug unit**.
+4. I choose **Install** and select `firmware/cerberus-demo.bin` from the folder I unzipped.
+
+A little line of glowing metal grows across the screen while the board gets ready. After a few seconds, the face starts cycling through the scenes. **DEMO** at the top means I’m watching sample readings. Nothing on that screen tells me what’s happening at my door yet.
+
+With the screen facing me and the USB plug at the bottom, I use the small button on the left.
+
+| If I want to… | Here’s what I do |
+| --- | --- |
+| Skip to the next scene | I tap the button. |
+| Fix bronze that looks blue | I hold the button for 5 seconds in demo mode. It swaps red and blue and remembers the change. |
+| Get Chrome to see the board | I hold the button while plugging the board in, then try **Connect** again. |
+| Wake up a dark screen after the install | I unplug the board and plug it back in. |
+
+## 2. Connect the board to Wi-Fi
+
+For my real door, I use **ESPHome** to build the program with my own settings and install it on the board. The files ending in `.yaml` are where I keep those settings. On my Mac, I open Terminal in the unzipped `cerberus` folder. I leave the board plugged in and run these lines one at a time.
 
 ```bash
 brew install esphome          # once
@@ -45,64 +65,80 @@ bash setup.sh                 # asks for your Wi-Fi, makes a key, writes secrets
 esphome run cerberus.yaml     # with the board plugged in, choose the USB port
 ```
 
-The first build takes a while, because it downloads the compiler. After that, updates go over Wi-Fi
-with the same command. There is nothing to edit. Now move the board to its place by the door: it goes on
-telling its story until step 4.
+I use my **2.4 GHz Wi-Fi**. The password won’t appear while I type. The setup script creates `secrets.yaml` on my Mac and copies a new key to my clipboard if it can. I save the key in KeePassXC for Step 4. If I miss it, I can find it next to `api_key` in that file. I keep the file private.
 
-## 3. The lock
+The first build takes a while because ESPHome downloads the tools it needs. I pick the board’s USB port for that first install. For later updates, I can run the last command again over Wi-Fi. I only need the setup script again if I mean to replace my settings and key.
 
-1. **Yale Access app.** Set the lock up, give it a name you will recognise, like *Front Door*, and calibrate
-   it. If you mount the DoorSense magnet too, the lock also knows whether the door is open.
-2. **Apple Home.** Pair the lock with it directly. The 8-digit HomeKit code is on the side of the lock,
-   under the battery cover. This keeps working when the board or Home Assistant is down. Do it before
-   step 4: some Yale locks only report changes by themselves while they are paired with Apple Home.
+I can now move the board near the lock. It’ll keep showing **DEMO** until I tell it which lock to watch. I can do that in Home Assistant without editing any files.
 
-Don't also share the lock through HomeKit Bridge, or it appears twice.
+## 3. Set up the Yale lock
 
-## 4. Home Assistant
+1. **Yale Access.** I give the lock a name I’ll recognize, like *Front Door*, and follow the app’s calibration steps. That teaches the lock where the bolt stops. If I install the DoorSense magnet too, the lock can report whether the door itself is open.
+2. **Apple Home.** I pair the lock directly using the 8-digit HomeKit code on its side, under the battery cover. I do this before Step 4 because some Yale locks only report changes on their own once they’re paired with Apple Home. Direct pairing also lets me keep using Apple Home if the board or Home Assistant goes down.
 
-1. **Add the board.** It shows up under Settings > Devices & services. Paste the key from `setup.sh`.
-2. **Let it lock the door.** Open the board's entry under ESPHome, choose Configure and turn on
-   *Allow the device to perform Home Assistant actions*. Without this the button does nothing.
-3. **Fetch the lock's key.** Add the *August* integration and sign in with your Yale Access account, which has
-   to be an owner of the lock. (If your app is called Yale Home, add *Yale Home* instead.) It only fetches the
-   key. It shows no lock of its own, because yours has no bridge.
-   Sign in once and wait: several tries in a row get refused for a while.
-4. **Add the lock.** Home Assistant offers it as *Yale Access Bluetooth*. Confirm it. If it asks for a key,
-   reload the August integration once.
-5. **Tell cerberus what to watch.** Open its page in Home Assistant and fill in the boxes. You find the names
-   under Settings > Devices & services > Entities.
-6. **Check it before you trust it.** Turn the bolt by hand, both ways, and watch the eye follow. If it
-   doesn't, turn on *always connected* in the Yale Access Bluetooth options. It uses more of the lock's
-   battery.
+I leave this lock out of **HomeKit Bridge**. Otherwise I end up with two copies in Apple Home.
 
-| Box | What to put in | Looks like |
+## 4. Connect everything in Home Assistant
+
+I use two different keys in this step. The key from Step 2 lets Home Assistant talk to **the board**. My Yale account supplies a separate Bluetooth key so Home Assistant can talk to **the lock**.
+
+1. **Add the board.** I open **Settings > Devices & services**, look for Cerberus under ESPHome, and paste the key I saved from `setup.sh`.
+2. **Give the button permission to work.** I open the board’s ESPHome entry, choose **Configure**, and turn on **Allow the device to perform Home Assistant actions**. Without that permission, holding the button won’t lock the door.
+3. **Get the Bluetooth key.** I add the *August* integration and sign in with my Yale Access account. I need to be an owner of the lock. If my app is called *Yale Home*, I use the *Yale Home* integration instead. I sign in once and wait because repeated attempts can temporarily block me. With my setup there’s no bridge, so I don’t expect a lock to appear under August. I’m using it to get the key.
+4. **Add the lock.** I confirm the *Yale Access Bluetooth* device that Home Assistant finds. If it asks me for a key, I reload the August integration once.
+5. **Choose what Cerberus watches.** I open **Settings > Devices & services > Entities**. An *entity ID* is the name Home Assistant uses for one thing it tracks. I copy each ID into the matching box on the Cerberus device page. The examples below show the format.
+
+| Box on the Cerberus page | What I look for | Example entity ID |
 | --- | --- | --- |
-| Watch lock | The lock from *Yale Access Bluetooth* | `lock.front_door` |
-| Watch door | Its door sensor (DoorSense), or another door contact | `binary_sensor.front_door_door` |
-| Watch person | The camera's *Person detected* | `binary_sensor.front_door_person_detected` |
-| Watch doorbell | The camera's or reader's *Doorbell* | `event.front_door_doorbell` |
-| Watch battery | The lock's battery | `sensor.front_door_battery` |
+| Watch lock | My lock under *Yale Access Bluetooth* | `lock.front_door` |
+| Watch door | DoorSense or another door contact sensor | `binary_sensor.front_door_door` |
+| Watch person | The camera’s *Person detected* sensor | `binary_sensor.front_door_person_detected` |
+| Watch doorbell | The camera’s or entry reader’s *Doorbell* event | `event.front_door_doorbell` |
+| Watch battery | The lock’s battery level | `sensor.front_door_battery` |
 
-Only the lock is needed. About 8 seconds after you fill in the last box, cerberus starts afresh and looks at
-the real door. A box that is empty or wrong does no harm: that eye stays shut. Without a door sensor it says
-"the bolt is home" rather than "the gate is shut", because it can't know.
+**Only Watch lock is required.** About 8 seconds after my last change, the board restarts with the new names. If I leave Watch lock blank, I get the demo. If I enter a lock ID that doesn’t answer, I get the green face.
 
-**UniFi Access:** its door entity says "closed" even when no door contact is wired to the hub. Use it for
-*Watch door* only if there is one.
+A missing or incorrect optional ID leaves that reading out. For example, without a door sensor, the little door eye stays shut. Cerberus can say “The bolt is home” but can’t tell me “The gate is shut.”
 
-## What Home Assistant gets
+**If I use UniFi Access, I check the wiring first.** The hub can report “closed” even when it has no door sensor wired to it. I only use that reading for Watch door if there’s a real sensor connected.
 
-| Entity | Use |
+### How I check the lock
+
+1. With the door shut, I lock it **by hand**. The big eye should close. When I unlock it, the eye should open again.
+2. If I’ve set up a door sensor, I leave the bolt pulled back and open the door. The little eye on the left should open. When I close the door, that eye should close too. The big one should stay awake because I haven’t locked up yet.
+
+Testing by hand matters because it tells me whether the lock reports a change that Home Assistant didn’t ask for. If the big eye misses a turn, I enable **always connected** in the Yale Access Bluetooth options and try again. That uses more of the lock’s battery.
+
+## How I use the button at the door
+
+Once **DEMO** disappears, the button has a different job.
+
+- **A quick tap** shows the lock reading for about 5 seconds. If I’ve set up Watch battery and have a reading, I see the percentage too.
+- **Holding for about 1.2 seconds** sends one request to lock an unlocked door. The big eye starts to close while I hold the button. I wait for the lock to report back. If it still hasn’t confirmed after 12 seconds, I’ll see “The bolt did not move” unless a more urgent warning is showing.
+
+## When the face turns red
+
+| What happened | When I get a warning |
 | --- | --- |
-| State | What it sees, in words |
-| Needs attention | On while the metal is red. Good for a phone alert |
-| Say | Type something and it is struck into the bronze for a minute |
-| Watch ... | What it watches. Change them any time |
-| Brightness, Brightness at night | How bright the screen is. Red always goes to full |
-| Little light | The light on the back, on or off |
+| The lock reports a jam | As soon as Cerberus gets the reading |
+| The bolt is out while the door is open | After 4 seconds, if I have a door sensor |
+| The door is open or unlocked after dark | After 5 minutes by default |
+| The door is open or unlocked during the day | No time limit by default |
 
-`esphome.cerberus_say` does the same as *Say* from an automation or a Siri shortcut:
+Home Assistant tells Cerberus when the sun goes down. If I leave the door unlocked all afternoon, I still get the full 5 minutes after sunset. I can change the two time limits with `night_grace` and `day_grace` in `cerberus.yaml`. A value of `0s` turns off that time limit.
+
+## What I can do in Home Assistant
+
+| What I see | How I use it |
+| --- | --- |
+| State | I can read what Cerberus sees in plain words. |
+| Needs attention | This turns on when the face turns red. I can use it to trigger a phone alert. |
+| Say | I type a short message, up to 48 characters. It stays on the screen for a minute. Alarms take priority. |
+| Watch … | I can change the entity IDs whenever I need to. |
+| Brightness and Brightness at night | I set the screen brightness for day and night. A red warning or a doorbell ring brings it up to full brightness. |
+| Little light | I can switch the light on the back of the board on or off. |
+
+I can also send a message from an automation or a Siri shortcut with `esphome.cerberus_say`. For example, this puts “Dinner is ready” on the screen for 120 seconds, or two minutes.
 
 ```yaml
 action: esphome.cerberus_say
@@ -111,43 +147,42 @@ data:
   seconds: 120
 ```
 
-## The button
+## If something looks wrong
 
-- **Short press:** tells you whether it's locked and how full the lock's battery is.
-- **Hold for a second:** locks the door. The eye closes as you hold. If the lock doesn't follow within
-  12 seconds, it says so.
-
-## If something is off
-
-| What you see | Try |
+| What I see | What I check first |
 | --- | --- |
-| Bronze looks blue | While it tells its story, hold the left button for 5 seconds. Emptying *Watch lock* brings the story back |
-| Specks or torn lines | In `common/board.yaml`, set `data_rate: 40MHz` |
-| Upside down | `screen_rotation: "180"` in `cerberus.yaml` |
-| It starts over every 15 minutes | ESPHome does that until Home Assistant is connected |
-| Updates over Wi-Fi can't find the board | Quit any VPN app first, or plug the board into the Mac again |
-| Green statue, "the house is silent" | Home Assistant isn't connected to the board |
-| Green statue, "I cannot see the gate" | Home Assistant is, but the lock isn't answering. Check *Watch lock*, or move the board closer |
-| The same, after it had worked | The Yale app may have changed the lock's key. Reload the August integration once |
-| The eye doesn't follow a bolt turned by hand | The check at the end of step 4 |
-| The lock drops out often | Give the lock its own cheap ESP32 as a Bluetooth proxy, and remove `bluetooth_proxy` and `esp32_ble_tracker` from `common/home.yaml` |
+| The bronze looks blue | I clear **Watch lock** to get back to the demo, hold the left button for 5 seconds, then put the lock ID back. |
+| Specks or torn lines on the screen | I set `data_rate: 40MHz` in `common/board.yaml` and install the updated program. |
+| The picture is upside down | I set `screen_rotation: "180"` in `cerberus.yaml` and install the updated program. |
+| The board restarts every 15 minutes | I check whether Home Assistant has connected yet. ESPHome restarts while it’s waiting for that connection. |
+| ESPHome can’t find the board for a Wi-Fi update | I quit my VPN app or plug the board back into the Mac. |
+| Green face with “The house is silent” | I check the connection between Home Assistant and the board. |
+| Green face with “I cannot see the gate” | Home Assistant is connected, but the lock isn’t answering. I check **Watch lock** and move the board closer to the lock. |
+| “I cannot see the gate” after it had been working | The Yale app may have changed the lock’s Bluetooth key. I reload the August integration once. |
+| Turning the bolt by hand doesn’t change the big eye | I repeat [the hand test](#how-i-check-the-lock) with **always connected** turned on. |
+| The lock keeps dropping out | I can give the lock its own inexpensive ESP32 to relay Bluetooth. If I do that, I remove `bluetooth_proxy` and `esp32_ble_tracker` from `common/home.yaml` on this board. |
 
-Keep the board indoors where nobody can read it through a window.
+## How I find my way around the code
 
-## For whoever works on it next
+I find it easiest to follow a single doorbell press. Home Assistant tells the board the bell rang. The board passes that news to the part I call **Mood**. Mood decides to open the right eye and start the rings. **Face** draws them. The lock reading stays exactly where it was.
 
-| Where | What |
+| File | What I keep there |
 | --- | --- |
-| `components/cerberus/face.*` | Draws. Plain C++, knows nothing about ESPHome |
-| `components/cerberus/mood.*` | Decides. Same |
-| `components/cerberus/story.h` | The story it tells until it knows a lock |
-| `components/cerberus/cerberus.*`, `__init__.py` | Ties them to ESPHome. Draws on core 0, so the lock's Bluetooth on core 1 never waits |
-| `common/board.yaml` | Pins and parts of the board |
-| `common/home.yaml` | Wi-Fi, Home Assistant, Bluetooth, the boxes |
-| `tests/test.cpp` | `make test`. The first test guards the "never on a guess" rule |
+| `cerberus.yaml` and `demo.yaml` | The starting settings for the live board and the offline demo |
+| `common/board.yaml` | The screen, button, backlight, little light, and the pins they use |
+| `common/home.yaml` | Wi-Fi, Bluetooth, the Home Assistant controls, and the lock request |
+| `components/cerberus/cerberus.*` and `__init__.py` | The connection to ESPHome. I draw on core 0 so the work on core 1 can keep up with Home Assistant and the lock’s Bluetooth. |
+| `components/cerberus/mood.*` | How I turn the readings into a message, a warning, and instructions for moving the eyes |
+| `components/cerberus/face.*` | How I draw the metal, eyes, bolt, and letters, one row of pixels at a time |
+| `components/cerberus/animation_math.h` | The small calculations that Face and Mood share |
+| `components/cerberus/story.h` | The sample readings in the demo, in the order they play |
+| `tests/test.cpp` | The checks I run on my computer with `make test` |
+| `tools/bake_glyphs.py` and `components/cerberus/glyphs.h` | The tool that turns the font into small tables of pixels, and the tables the board uses |
 
-Tested so far: the checks in `make test`, and the real firmware in a chip emulator, with a stand-in for
-Home Assistant talking to it. Not tested yet: the screen, Wi-Fi and Bluetooth of the real board, and the lock.
+### What I’ve tested
 
-`firmware/cerberus-demo.bin` was built from `demo.yaml`: no Wi-Fi, no Bluetooth, no settings.
-The lettering is Cinzel, under the SIL Open Font License (`third-party/Cinzel-OFL.txt`).
+I can run `make test` from the project folder without the board. Face and Mood are plain C++, so the tests can feed them sample readings and check the pictures and messages. The first test looks for a locked picture or message when the readings don’t support it. It also measures how long the previous picture hangs around as the face changes.
+
+The original firmware also ran in a chip emulator, a program that imitates the board, with a stand-in for Home Assistant. **I still need to test the screen, Wi-Fi, Bluetooth, and Yale lock together on the actual hardware.**
+
+I’ve included the original `firmware/cerberus-demo.bin` built from `demo.yaml`. The lettering is Cinzel, licensed under the [SIL Open Font License](third-party/Cinzel-OFL.txt).

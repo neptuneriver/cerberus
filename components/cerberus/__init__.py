@@ -1,7 +1,8 @@
-"""cerberus: a bronze gatekeeper on a small screen.
+"""Connect my Cerberus settings to ESPHome.
 
-The face (face.*) and the mind behind it (mood.*) are plain C++.
-This file and cerberus.* tie them to ESPHome.
+The schema checks the names and types in my YAML files. Then to_code connects
+the board to the display, button, and any Home Assistant controls I enabled.
+I can test the face and its reactions separately in plain C++.
 """
 
 from esphome import automation
@@ -26,7 +27,7 @@ CONF_ON_LOCK_REQUEST = "on_lock_request"
 CONF_STATE = "state"
 CONF_ALARM = "alarm"
 
-# What it can watch in Home Assistant. Only the lock is needed.
+# I can leave any of the other boxes empty once I choose a lock.
 WATCHED = ("lock", "door", "person", "doorbell", "battery")
 
 cerberus_ns = cg.esphome_ns.namespace("cerberus")
@@ -39,12 +40,12 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_BACKLIGHT): cv.use_id(output.FloatOutput),
         cv.Optional(CONF_LITTLE_LIGHT): cv.use_id(light.LightState),
         cv.Optional(CONF_BUTTON): cv.use_id(binary_sensor.BinarySensor),
-        # Text boxes that hold Home Assistant's names for what to watch
+        # Each box holds an entity ID from Home Assistant.
         cv.Optional(CONF_WATCH): cv.All(
             cv.requires_component("api"),
             cv.Schema({cv.Optional(what): cv.use_id(text.Text) for what in WATCHED}),
         ),
-        # A Home Assistant clock that updates every 10 s. When it stops, so does the trust.
+        # A reply from the clock tells me Home Assistant is still there.
         cv.Optional(CONF_HEARTBEAT): cv.use_id(time_.RealTimeClock),
         cv.Optional(CONF_NIGHT_GRACE, default="5min"): cv.positive_time_period_seconds,
         cv.Optional(CONF_DAY_GRACE, default="0s"): cv.positive_time_period_seconds,

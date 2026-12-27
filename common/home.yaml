@@ -1,4 +1,4 @@
-# Everything that needs the house: Wi-Fi, Home Assistant, and the relay for the lock's Bluetooth.
+# I only include this file when the board needs to talk to my house.
 
 wifi:
   ssid: !secret wifi_name
@@ -7,13 +7,13 @@ wifi:
 api:
   encryption:
     key: !secret api_key
-  # Home Assistant leaving is the moment to stop trusting what it said.
+  # If Home Assistant disconnects, I want the old reading cleared right away.
   on_client_connected:
     - lambda: id(hound).client(client_info, true);
   on_client_disconnected:
     - lambda: id(hound).client(client_info, false);
   actions:
-    # In Home Assistant: esphome.cerberus_say
+    # Home Assistant calls this action esphome.cerberus_say.
     - action: say
       variables:
         words: string
@@ -23,22 +23,23 @@ api:
 
 ota:
   - platform: esphome
-    encryption:               # the same key guards updates over Wi-Fi
+    encryption:               # I use the same key for updates over Wi-Fi.
 
-# Carries the lock's Bluetooth to Home Assistant, which holds the lock's key.
+# The board relays Bluetooth. Home Assistant keeps the key to the lock.
 esp32_ble_tracker:
 
 bluetooth_proxy:
   active: true
 
-# Asked every ten seconds. If Home Assistant's computer dies without a goodbye, the silence gives it away.
+# I ask Home Assistant for the time every 10 seconds. If it loses power,
+# a missing reply gives me a way to notice even if the connection looks fine.
 time:
   - platform: homeassistant
     id: heartbeat
     update_interval: 10s
 
 cerberus:
-  # The boxes below. It tells its story until the lock is filled in.
+  # The board stays in the demo until I fill in Watch lock.
   watch:
     lock: watch_lock
     door: watch_door
@@ -50,16 +51,16 @@ cerberus:
     name: "State"
   alarm:
     name: "Needs attention"
-  # Holding the button locks the door. Nothing in here can unlock it.
+  # Holding the button can only request a lock. The lock reports the result.
   on_lock_request:
     - homeassistant.action:
         action: lock.lock
         data:
           entity_id: !lambda 'return id(hound).lock_name();'
 
-# Shown in Home Assistant
 text:
-  # What to watch, in Home Assistant's own names, like lock.front_door. The board remembers them.
+  # I paste an entity ID like lock.front_door into each box I use.
+  # &box saves the common settings. Each *box below reuses them.
   - <<: &box
       platform: template
       mode: text
@@ -97,30 +98,26 @@ text:
       - lambda: id(hound).say(x, 60);
 
 number:
-  - platform: template
+  # Both sliders move in 5% steps. Only the night slider goes all the way to zero.
+  - <<: &brightness
+      platform: template
+      max_value: 100
+      step: 5
+      unit_of_measurement: "%"
+      optimistic: true
+      restore_value: true
+      entity_category: config
     name: "Brightness"
     icon: mdi:brightness-6
     min_value: 5
-    max_value: 100
-    step: 5
-    unit_of_measurement: "%"
-    optimistic: true
-    restore_value: true
     initial_value: 80
-    entity_category: config
     on_value:
       - lambda: id(hound).set_brightness(x / 100.0f);
-  - platform: template
+  - <<: *brightness
     name: "Brightness at night"
     icon: mdi:brightness-4
     min_value: 0
-    max_value: 100
-    step: 5
-    unit_of_measurement: "%"
-    optimistic: true
-    restore_value: true
     initial_value: 25
-    entity_category: config
     on_value:
       - lambda: id(hound).set_night_brightness(x / 100.0f);
 

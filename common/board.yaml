@@ -1,4 +1,5 @@
-# The board itself: Waveshare ESP32-S3-LCD-1.47 (screen, little light, button) and the face on it.
+# I use the same Waveshare ESP32-S3-LCD-1.47 in the demo and at the door.
+# This file connects the software to the screen, button, and lights.
 
 esphome:
   name: ${name}
@@ -33,16 +34,17 @@ spi:
 display:
   - platform: mipi_spi
     id: panel
-    # The same 172 x 320 glass sits on Waveshare's C6 board, so that model fits. Only the pins differ.
+    # My S3 and the C6 use the same 172 x 320 screen. I use the C6 display
+    # setting here and the S3 pin numbers below.
     model: WAVESHARE-ESP32-C6-LCD-1.47
     cs_pin: 42
     dc_pin: 41
     reset_pin: 39
-    data_rate: 80MHz          # use 40MHz if you ever see specks or torn lines
+    data_rate: 80MHz          # I try 40MHz if I see specks or torn lines.
     color_depth: 16
     rotation: ${screen_rotation}
     auto_clear_enabled: false
-    update_interval: never    # cerberus draws by itself
+    update_interval: never    # Cerberus decides when a row needs to be redrawn.
 
 output:
   - platform: ledc

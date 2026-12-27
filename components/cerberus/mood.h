@@ -1,7 +1,5 @@
-// cerberus: the mind behind the face.
-//
-// Takes what Home Assistant knows about the door and decides how the face looks.
-// One rule comes before everything else: it never shows "locked" on a guess.
+// I keep the door readings separate from the picture. A button press can ask
+// for a lock, but only a report from the lock can confirm that the bolt moved.
 #pragma once
 #include "face.h"
 
@@ -45,36 +43,49 @@ class Mood {
   Settings settings;
 
   void set(const World &w) { this->world_ = w; }
-  // Says something for a while. Alarms still come first.
+  // Alarms take priority over a message I send from Home Assistant.
   void say(const char *words, float seconds);
-  // The doorbell: the bronze rings like a struck bell and the eye that watches outside flies open.
+  // A doorbell press opens the visitor eye even when the camera missed someone.
   void ring();
-  // The button: call with true every frame while it is held.
+  // I pass in the button reading on each update.
   // Returns true once, when it has been held long enough to lock the door.
   bool press(bool down, float dt);
 
   void tick(float dt, Pose &pose);
 
   State state() const { return this->state_; }
-  bool alarm() const { return this->state_ == State::LEFT_OPEN || this->state_ == State::BOLT_OUT || this->state_ == State::CAUGHT; }
-  bool blind() const { return this->state_ == State::HOUSE_SILENT || this->state_ == State::GATE_UNSEEN; }
+  bool alarm() const {
+    return this->state_ == State::LEFT_OPEN || this->state_ == State::BOLT_OUT || this->state_ == State::CAUGHT;
+  }
+  bool blind() const { return missing_reading_(this->state_); }
   bool visitor() const { return this->visitor_left_ > 0; }
   // 0 to 1 for each of red, green and blue
   void light(float &r, float &g, float &b) const { r = this->led_[0]; g = this->led_[1]; b = this->led_[2]; }
-  // How strongly the screen should call for attention: 0 follows the set brightness, 1 is full
+  // At 0 I use the brightness setting. At 1 I use full brightness.
   float attention() const { return this->attention_; }
   // Frames per second worth drawing right now
   int pace() const { return this->pace_; }
 
  private:
-  struct Gaze { float x = 0, y = 0, tx = 0, ty = 0, wait = 1; float blink = -1, next_blink = 3; float open = 0; };
+  struct Gaze {
+    float x = 0, y = 0;    // Current position
+    float tx = 0, ty = 0;  // Where the eye is looking next
+    float wait = 1, blink = -1, next_blink = 3, open = 0;
+  };
+
+  static bool missing_reading_(State state) {
+    return state == State::HOUSE_SILENT || state == State::GATE_UNSEEN;
+  }
+  bool waiting_for_lock_() const { return this->asked_ >= 0 && this->asked_ < 12; }
 
   State judge_(float dt);
   void enter_(State from, State to);
   const char *choose_words_();
   void look_(Gaze &g, float dt, float reach_x, float reach_y, float calm);
   float rnd_();
-  void strike_();
+  void sparks_(float x, float y, float sweep, uint8_t count);
+  void update_words_(float dt, bool paused, bool striking);
+  void update_light_(float pulse, float flick, float stroke, float hold, float dt);
 
   World world_;
   State state_ = State::HOUSE_SILENT;
@@ -90,11 +101,11 @@ class Mood {
   int next_burst_ = 0;
 
   char words_[MAX_LINE] = "", next_words_[MAX_LINE] = "", said_[MAX_LINE] = "";
-  float words_age_ = 0, words_fade_ = 1, words_wait_ = 0, said_left_ = 0, turn_ = 0;
+  float words_age_ = 0, words_fade_ = 1, said_left_ = 0, turn_ = 0;
   char line_[48] = "";
   int verse_ = 0;
 
-  float held_ = 0, asked_ = -1;
+  float held_ = 0, asked_ = -1;  // Seconds held and seconds since my last lock request
   bool down_ = false, sent_ = false;
 
   float led_[3] = {0, 0, 0};

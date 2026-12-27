@@ -1,4 +1,5 @@
 #include "face.h"
+#include "animation_math.h"
 
 // The board has to draw this many times a second, so speed beats size here.
 #pragma GCC optimize("O3")
@@ -12,10 +13,10 @@
 
 namespace hound_core {
 
-// ---------------------------------------------------------------- small tools
+// Color and texture helpers
 
-// A colour is three 9-bit channels in one word: red at bit 20, green at 10, blue at 0.
-// The spare bit above each channel catches the overflow when two colours are added.
+// A color is three 9-bit channels in one word: red at bit 20, green at 10, blue at 0.
+// The spare bit above each channel catches the overflow when two colors are added.
 static constexpr uint32_t OVER = 0x20080200u;
 static constexpr uint32_t KEEP = 0x1FF7FDFFu;
 
@@ -34,12 +35,9 @@ static inline uint32_t dim(uint32_t a, uint32_t k) {  // k: 0 to 256
   return ((a >> 20) * k >> 8) << 20 | (((a >> 10) & 1023) * k >> 8) << 10 | ((a & 1023) * k >> 8);
 }
 
-static inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
-static inline float lerp(float a, float b, float t) { return a + (b - a) * t; }
 static inline float smooth(float lo, float hi, float v) {
-  v = clamp01((v - lo) / (hi - lo));
-  return v * v * (3 - 2 * v);
+  return ease((v - lo) / (hi - lo));
 }
 static inline float bump(float v) {  // a round ridge between -1 and 1
   v = 1 - v * v;
@@ -54,16 +52,22 @@ static inline uint32_t hash(uint32_t x) {
 static inline float hash01(int x, int y, int s) {
   return (hash((uint32_t) x * 73856093u ^ (uint32_t) y * 19349663u ^ (uint32_t) s * 83492791u) & 0xFFFF) / 65535.0f;
 }
-static float noise(float x, float y, int s, int wrap = 0) {
-  int xi = (int) floorf(x), yi = (int) floorf(y);
-  float fx = x - xi, fy = y - yi;
-  fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
-  int x1 = xi + 1;
-  if (wrap) { xi = ((xi % wrap) + wrap) % wrap; x1 = ((x1 % wrap) + wrap) % wrap; }
-  float a = lerp(hash01(xi, yi, s), hash01(x1, yi, s), fx);
-  float b = lerp(hash01(xi, yi + 1, s), hash01(x1, yi + 1, s), fx);
-  return lerp(a, b, fy);
+// The iris wraps left to right. The moving fire also wraps top to bottom.
+// Using the same sample at both edges keeps the seam out of sight.
+static int wrap_index(int index, int period) {
+  return period ? ((index % period) + period) % period : index;
 }
+
+static float noise(float x, float y, int seed, int wrap_x = 0, int wrap_y = 0) {
+  const int ix = (int) floorf(x), iy = (int) floorf(y);
+  const int x0 = wrap_index(ix, wrap_x), x1 = wrap_index(ix + 1, wrap_x);
+  const int y0 = wrap_index(iy, wrap_y), y1 = wrap_index(iy + 1, wrap_y);
+  const float fx = ease(x - ix), fy = ease(y - iy);
+  const float top = lerp(hash01(x0, y0, seed), hash01(x1, y0, seed), fx);
+  const float bottom = lerp(hash01(x0, y1, seed), hash01(x1, y1, seed), fx);
+  return lerp(top, bottom, fy);
+}
+
 static float cloud(float x, float y, int s) {
   return noise(x, y, s) * 0.5f + noise(x * 2.1f, y * 2.1f, s + 1) * 0.3f + noise(x * 4.3f, y * 4.3f, s + 2) * 0.2f;
 }
@@ -91,7 +95,7 @@ static V3 film(V3 c) {  // keeps highlights from clipping
   return {f(c.x), f(c.y), f(c.z)};
 }
 
-// ---------------------------------------------------------------- shapes
+// Shapes I use to build the mask
 
 // Distance to an almond with its corners at +-hw, reaching `up` above and `dn` below.
 static float almond(float x, float y, float hw, float up, float dn) {
@@ -132,11 +136,13 @@ static float greek_key(float x, float y) {
 static constexpr int BOLT_Y = 208;          // middle of the bolt
 static constexpr int KEEPER_X[2] = {50, 122};
 static constexpr int WORDS_Y = 268;         // middle of the lettering
+static constexpr int WORDS_TOP = WORDS_Y - 36;
+static constexpr int WORDS_BOTTOM = WORDS_Y + 36;
 static constexpr int KEYHOLE_Y = 166;
 
 enum Part : uint8_t { PLATE = 0, CHANNEL = 1, KEEPER = 2, HOLE = 3, PANEL = 4 };
 
-// ---------------------------------------------------------------- metal
+// Lighting the bronze
 
 static const V3 LAMP = unit({-0.50f, -0.62f, 0.60f});
 static const V3 HALF = unit({-0.50f / 1.6f, -0.62f / 1.6f, (0.60f + 1.0f) / 1.6f});
@@ -156,24 +162,25 @@ static const V3 BRONZE = {0.200f, 0.098f, 0.040f}, BRONZE_SHINE = {0.92f, 0.56f,
 static const V3 WORN = {0.560f, 0.315f, 0.120f};  // where hands have polished it
 static const V3 GREEN = {0.070f, 0.185f, 0.155f}, GREEN_SHINE = {0.30f, 0.46f, 0.40f};
 
-static void blur(float *a, float *tmp, int r) {
-  const float k = 1.0f / (2 * r + 1);
-  for (int y = 0; y < H; y++) {
-    float s = 0;
-    for (int i = -r; i <= r; i++) s += a[y * W + clampi(i, 0, W - 1)];
-    for (int x = 0; x < W; x++) {
-      tmp[y * W + x] = s * k;
-      s += a[y * W + clampi(x + r + 1, 0, W - 1)] - a[y * W + clampi(x - r, 0, W - 1)];
-    }
+// I average a short stretch of pixels, then slide it along one pixel at a time.
+// For a row I move one place in memory. For a column I move one screen width.
+static void blur_line(const float *src, float *dst, int length, int stride, int radius) {
+  const float scale = 1.0f / (2 * radius + 1);
+  auto sample = [&](int i) { return src[clampi(i, 0, length - 1) * stride]; };
+  float sum = 0;
+  for (int i = -radius; i <= radius; i++)
+    sum += sample(i);
+  for (int i = 0; i < length; i++) {
+    dst[i * stride] = sum * scale;
+    sum += sample(i + radius + 1) - sample(i - radius);
   }
-  for (int x = 0; x < W; x++) {
-    float s = 0;
-    for (int i = -r; i <= r; i++) s += tmp[clampi(i, 0, H - 1) * W + x];
-    for (int y = 0; y < H; y++) {
-      a[y * W + x] = s * k;
-      s += tmp[clampi(y + r + 1, 0, H - 1) * W + x] - tmp[clampi(y - r, 0, H - 1) * W + x];
-    }
-  }
+}
+
+static void blur(float *pixels, float *tmp, int radius) {
+  for (int y = 0; y < H; y++)
+    blur_line(pixels + y * W, tmp + y * W, W, 1, radius);
+  for (int x = 0; x < W; x++)
+    blur_line(tmp + x, pixels + x, H, W, radius);
 }
 
 bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
@@ -210,7 +217,8 @@ bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
       const float px = x + 0.5f, py = y + 0.5f;
       float z = h[y * W + x];
       uint8_t part = PLATE;
-      z += -0.0021f * (px - 86) * (px - 86) - 0.00042f * (py - 150) * (py - 150);  // bowed like a shield
+      const float curve = -0.0021f * (px - 86) * (px - 86) - 0.00042f * (py - 150) * (py - 150);
+      z += curve;  // The plate and the bolt guides follow the same curve.
 
       // Hammer marks: the distance to the nearest of a scatter of points makes shallow dishes.
       float near = 99;
@@ -261,7 +269,7 @@ bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
         const float d = slab(px - kxp, py - BOLT_Y, 8.0f, 11.5f, 2.0f);
         if (d < 1.5f) {
           const float t = smooth(1.0f, -2.2f, d);
-          z = lerp(z, -0.0021f * (px - 86) * (px - 86) - 0.00042f * (py - 150) * (py - 150) + 4.2f, t);
+          z = lerp(z, curve + 4.2f, t);
           z += 1.5f * bump(sqrtf((px - kxp) * (px - kxp) + (fabsf(py - BOLT_Y) - 7.6f) * (fabsf(py - BOLT_Y) - 7.6f)) / 2.3f);
           worked = 0;
           if (d < 0) part = KEEPER;
@@ -289,10 +297,11 @@ bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
     }
   }
 
-  blur(hb, tmp, 4);
-  blur(hb, tmp, 4);
+  // Two passes soften the shadows around the raised edges.
+  for (int pass = 0; pass < 2; pass++)
+    blur(hb, tmp, 4);
 
-  static const V3 AT[3] = {{0, 0, 15}, {0, 0, 8}, {0, 0, 8}};
+  static constexpr float LIGHT_HEIGHT[3] = {15, 8, 8};
   static const float REACH[3] = {62, 30, 30};
   for (int y = 0; y < H; y++) {
     if (!(y & 7)) told(0.30f + 0.62f * y / H);
@@ -301,10 +310,11 @@ bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
       const int xl = x ? i - 1 : i, xr = x < W - 1 ? i + 1 : i, yu = y ? i - W : i, yd = y < H - 1 ? i + W : i;
       const V3 n = unit({-(h[xr] - h[xl]) * 0.62f, -(h[yd] - h[yu]) * 0.62f, 1});
       const float hollow = hb[i] - h[i];
-      float open = clamp01(1 - (hollow > 0 ? hollow : 0) * 0.30f);
+      const float depth = hollow > 0 ? hollow : 0;
+      float open = clamp01(1 - depth * 0.30f);
       open = 0.12f + 0.88f * open;
       const float grain = cloud(x * 0.11f, y * 0.11f, 31), fine = noise(x * 0.9f, y * 0.9f, 41);
-      const float crust = smooth(0.42f, 0.95f, grain * 0.85f + (hollow > 0 ? hollow : 0) * 0.34f);
+      const float crust = smooth(0.42f, 0.95f, grain * 0.85f + depth * 0.34f);
       // Rounded glass and falling light towards the edges.
       const float edge = slab(x + 0.5f - 86, y + 0.5f - 160, 86, 160, 26);
       const float fall = smooth(1.0f, -44.0f, edge) * 0.80f + 0.20f;
@@ -322,7 +332,7 @@ bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
       // How this spot answers to each burning eye.
       for (int k = 0; k < 3; k++) {
         const Eye &e = this->eye_[k];
-        const V3 l = {e.cx - (x + 0.5f), e.cy - (y + 0.5f), AT[k].z - h[i] * 0.5f};
+        const V3 l = {e.cx - (x + 0.5f), e.cy - (y + 0.5f), LIGHT_HEIGHT[k] - h[i] * 0.5f};
         const float len = sqrtf(dot(l, l));
         const V3 lu = l * (1 / len);
         const float d = dot(n, lu);
@@ -338,10 +348,10 @@ bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
       const float spread = expf(-(d0 > 0 ? d0 : 0) / 52);
       const float w1 = noise(x * 0.045f, y * 0.045f, 61) * 2.2f, w2 = noise(x * 0.045f, y * 0.045f, 62) * 2.2f;
       const float vein = 1 - fabsf(2 * noise(x * 0.075f + w1, y * 0.075f + w2, 63) - 1);
-      const float hot = (0.13f + 0.50f * spread) * (0.72f + 0.42f * grain) + (0.10f + 0.16f * spread) * powf(vein, 12) + (hollow > 0 ? hollow : 0) * 0.02f;
+      const float hot = (0.13f + 0.50f * spread) * (0.72f + 0.42f * grain) + (0.10f + 0.16f * spread) * powf(vein, 12) + depth * 0.02f;
       this->hot_[i] = (uint8_t) clampi((int) (hot * 235), 0, 255);
 
-      const float slow = cloud(x * 0.035f, y * 0.035f, 71) * 0.75f + grain * 0.35f - (hollow > 0 ? hollow : 0) * 0.08f;
+      const float slow = cloud(x * 0.035f, y * 0.035f, 71) * 0.75f + grain * 0.35f - depth * 0.08f;
       this->creep_[i] = (uint8_t) clampi((int) ((slow - 0.18f) * 330), 0, 255);
     }
   }
@@ -391,23 +401,35 @@ bool Face::forge_(Alloc big, Release release, Progress progress, void *who) {
   return true;
 }
 
-// ---------------------------------------------------------------- eyes
+// Eye shapes and textures
 
-void Face::make_eye_(Eye &e, Alloc big, Alloc fast) {
+// Callers count pixels or entries. I work out the byte count here and check
+// each allocation before any drawing code can use that table.
+template<typename T>
+static bool allocate_table(T *&table, size_t count, Face::Alloc allocate) {
+  table = static_cast<T *>(allocate(count * sizeof(T)));
+  return table != nullptr;
+}
+
+bool Face::make_eye_(Eye &e, Alloc big, Alloc fast) {
   e.x0 = (int) floorf(e.cx - e.hw) - 1; e.x1 = (int) ceilf(e.cx + e.hw) + 2;
   e.y0 = (int) floorf(e.cy - e.up) - 1; e.y1 = (int) ceilf(e.cy + e.dn) + 2;
   const int w = e.x1 - e.x0, h = e.y1 - e.y0;
   e.lid_h = (int) (e.up + e.seam + 4);
-  e.cover = (uint8_t *) big(w * h);
-  e.ball = (uint8_t *) big(w * h);
-  e.glint = (uint8_t *) big(w * h);
+  const size_t pixels = w * h;
+  if (!allocate_table(e.cover, pixels, big) || !allocate_table(e.ball, pixels, big) ||
+      !allocate_table(e.glint, pixels, big))
+    return false;
+
+  const size_t lid_pixels = w * e.lid_h;
   for (int k = 0; k < 2; k++) {
-    e.lid_bronze[k] = (uint32_t *) big(w * e.lid_h * 4);
-    e.lid_green[k] = (uint32_t *) big(w * e.lid_h * 4);
-    e.lid[k] = (uint32_t *) big(w * e.lid_h * 4);
+    if (!allocate_table(e.lid_bronze[k], lid_pixels, big) ||
+        !allocate_table(e.lid_green[k], lid_pixels, big) || !allocate_table(e.lid[k], lid_pixels, big))
+      return false;
   }
-  e.edge_t = (int16_t *) fast(w * 2);
-  e.edge_b = (int16_t *) fast(w * 2);
+  if (!allocate_table(e.edge_t, w, fast) || !allocate_table(e.edge_b, w, fast))
+    return false;
+
   const float rb = e.hw * 1.05f, s = e.iris / 31.0f;
   for (int y = 0; y < h; y++)
     for (int x = 0; x < w; x++) {
@@ -430,8 +452,8 @@ void Face::make_eye_(Eye &e, Alloc big, Alloc fast) {
   const float out = e.iris * 1.42f;
   e.polar_n = (int) ceilf(out) * 2 + 2;  // reach on each side, in half pixels
   const int n = e.polar_n * 2;
-  e.polar_r = (uint8_t *) big(n * n);
-  e.polar_t = (uint8_t *) big(n * n);
+  if (!allocate_table(e.polar_r, n * n, big) || !allocate_table(e.polar_t, n * n, big))
+    return false;
   for (int y = 0; y < n; y++)
     for (int x = 0; x < n; x++) {
       const float dx = (x - e.polar_n) * 0.5f, dy = (y - e.polar_n) * 0.5f;
@@ -439,9 +461,10 @@ void Face::make_eye_(Eye &e, Alloc big, Alloc fast) {
       e.polar_r[y * n + x] = r >= 1 ? 255 : (uint8_t) (r * 255);
       e.polar_t[y * n + x] = (uint8_t) lroundf((atan2f(dy, dx) / 6.2831853f + 1) * 256);
     }
+  return true;
 }
 
-// The iris as a sheet: 256 steps around, 64 from the pupil to the rim.
+// I store the iris in 256 steps around the eye and 64 from pupil to rim.
 void Face::make_iris_() {
   for (int t = 0; t < 256; t++)
     for (int k = 0; k < 64; k++) {
@@ -462,14 +485,8 @@ void Face::make_iris_() {
     }
   for (int y = 0; y < 64; y++)
     for (int x = 0; x < 64; x++) {
-      auto tile = [](float x, float y, int n, int s) {
-        const int xi = (int) floorf(x), yi = (int) floorf(y);
-        float fx = x - xi, fy = y - yi;
-        fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
-        auto at = [&](int i, int j) { return hash01(((i % n) + n) % n, ((j % n) + n) % n, s); };
-        return lerp(lerp(at(xi, yi), at(xi + 1, yi), fx), lerp(at(xi, yi + 1), at(xi + 1, yi + 1), fx), fy);
-      };
-      const float v = tile(x / 8.0f, y / 8.0f, 8, 111) * 0.6f + tile(x / 4.0f, y / 4.0f, 16, 112) * 0.4f;
+      const float v = noise(x / 8.0f, y / 8.0f, 111, 8, 8) * 0.6f +
+                      noise(x / 4.0f, y / 4.0f, 112, 16, 16) * 0.4f;
       this->flow_tex_[y << 6 | x] = (uint8_t) clampi((int) (smooth(0.2f, 0.8f, v) * 255), 0, 255);
     }
   for (int k = 0; k < 64; k++)
@@ -483,21 +500,19 @@ bool Face::begin(Alloc big, Alloc fast, Release release, Progress progress, void
   b.cx = 41; b.cy = 172; b.hw = 27; b.up = 13.5f; b.dn = 11; b.seam = 4; b.top = -12; b.bottom = 10; b.iris = 11;
   c = b; c.cx = 131;
   const size_t n = W * H;
-  this->bronze_ = (uint32_t *) big(n * 4);
-  this->green_ = (uint32_t *) big(n * 4);
-  this->metal_ = (uint32_t *) big(n * 4);
-  for (auto &l : this->lit_) l = (uint8_t *) big(n);
-  this->hot_ = (uint8_t *) big(n);
-  this->creep_ = (uint8_t *) big(n);
-  this->part_ = (uint8_t *) big(n);
-  this->far_ = (uint8_t *) big(n);
-  this->iris_tex_ = (uint8_t *) fast(256 * 64);
-  this->flow_tex_ = (uint8_t *) fast(64 * 64);
-  if (!this->bronze_ || !this->green_ || !this->metal_ || !this->lit_[2] || !this->part_ || !this->far_ || !this->iris_tex_ || !this->flow_tex_)
+  if (!allocate_table(this->bronze_, n, big) || !allocate_table(this->green_, n, big) ||
+      !allocate_table(this->metal_, n, big))
     return false;
-  for (Eye &e : this->eye_) {
-    this->make_eye_(e, big, fast);
-    if (!e.polar_t || !e.edge_b || !e.lid[1]) return false;
+  for (auto &light : this->lit_) {
+    if (!allocate_table(light, n, big)) return false;
+  }
+  if (!allocate_table(this->hot_, n, big) || !allocate_table(this->creep_, n, big) ||
+      !allocate_table(this->part_, n, big) || !allocate_table(this->far_, n, big) ||
+      !allocate_table(this->iris_tex_, 256 * 64, fast) || !allocate_table(this->flow_tex_, 64 * 64, fast))
+    return false;
+
+  for (Eye &eye : this->eye_) {
+    if (!this->make_eye_(eye, big, fast)) return false;
   }
   this->make_iris_();
   for (int y = 0; y < H; y++)
@@ -509,6 +524,8 @@ bool Face::begin(Alloc big, Alloc fast, Release release, Progress progress, void
 
   for (int i = 0; i < 256; i++) {
     const float t = i / 255.0f, l = t * t;  // the tables hold square roots, to keep the darks fine
+    // Only the iris changes color with heat. The eyeball stays the same.
+    this->ball_[i] = pack(film(V3{0.115f, 0.082f, 0.070f} * (l * 1.7f) + V3{0.004f, 0.002f, 0.002f}));
     this->warm_[i] = pack(film(V3{1.60f, 0.54f, 0.095f} * (l * 1.7f)));
     // Glowing metal: nothing, dull red, orange, yellow, white.
     const V3 g = {smooth(0.06f, 0.60f, t), smooth(0.30f, 1.02f, t) * 0.96f, smooth(0.62f, 1.06f, t) * 0.88f};
@@ -517,9 +534,9 @@ bool Face::begin(Alloc big, Alloc fast, Release release, Progress progress, void
   return true;
 }
 
-// ---------------------------------------------------------------- one frame
+// What changes from one frame to the next
 
-void Face::palettes_() {
+void Face::update_iris_colors_() {
   const float h = clamp01(this->heat_ / 255.0f * 1.2f);
   static const V3 GOLD[5] = {{0, 0, 0}, {0.085f, 0.022f, 0.006f}, {0.50f, 0.175f, 0.022f}, {1.0f, 0.52f, 0.10f}, {1.0f, 0.90f, 0.56f}};
   static const V3 RED[5] = {{0, 0, 0}, {0.10f, 0.004f, 0.002f}, {0.62f, 0.028f, 0.008f}, {1.0f, 0.20f, 0.035f}, {1.0f, 0.80f, 0.42f}};
@@ -527,8 +544,6 @@ void Face::palettes_() {
     const float t = i / 255.0f * 4;
     const int k = t >= 4 ? 3 : (int) t;
     this->fire_[i] = pack(blend(blend(GOLD[k], GOLD[k + 1], t - k), blend(RED[k], RED[k + 1], t - k), h));
-    const float l = i / 255.0f;
-    this->ball_[i] = pack(film(V3{0.115f, 0.082f, 0.070f} * (l * l * 1.7f) + V3{0.004f, 0.002f, 0.002f}));
   }
 }
 
@@ -564,7 +579,6 @@ void Face::relight_(const Pose &p) {
 
 void Face::place_words_(const Pose &p) {
   this->letters_ = 0;
-  this->words_y0_ = WORDS_Y - 36; this->words_y1_ = WORDS_Y + 36;
   // In the same steps that prepare() looks at, so that nothing changes unseen.
   const float fade = (int) (clamp01(p.words_fade) * 60) / 60.0f, stay = (int) (clamp01(p.words_heat) * 40) / 40.0f * 0.62f;
   const float clock = p.words_age < 6.5f ? (int) (p.words_age * 30) / 30.0f : 1000;
@@ -581,11 +595,11 @@ void Face::place_words_(const Pose &p) {
   // Try the large letters first, then the small ones. '|' forces a new line.
   int from[8], to[8], width[8], lines = 0;
   const Size *use = nullptr;
+  const int n = (int) strnlen(p.words, MAX_LINE);
   for (const Size &s : SIZE) {
     lines = 0;
     bool fits = true;
     int i = 0;
-    const int n = (int) strnlen(p.words, MAX_LINE);
     while (i < n && lines < 8) {
       while (i < n && p.words[i] == ' ') i++;
       int start = i, end = i, w = 0, wend = 0;
@@ -699,7 +713,7 @@ void Face::prepare(const Pose &p) {
     all = true;
   }
   const uint8_t heat = quant(p.heat, 3);
-  if (heat != this->heat_ || all) { this->heat_ = heat; this->palettes_(); all = true; }
+  if (heat != this->heat_ || all) { this->heat_ = heat; this->update_iris_colors_(); all = true; }
   const float alive = 1 - smooth(0.0f, 0.6f, p.cold);
   const uint8_t cold = quant(p.cold, 3);
   if (cold != this->cold_) { this->cold_ = cold; all = true; }
@@ -793,7 +807,7 @@ void Face::prepare(const Pose &p) {
   if (bx != this->bolt_x_ || bg != this->bolt_glow_) touch(BOLT_Y - 14, BOLT_Y + 14);
   this->bolt_x_ = bx; this->bolt_glow_ = bg;
 
-  // Words: only while they are being struck, are glowing or are going.
+  // I only redraw the text when the message, glow, or fade changes.
   uint32_t key = 2166136261u;
   for (const char *c = p.words; *c; c++) key = (key ^ (uint8_t) *c) * 16777619u;
   key = (key ^ (uint32_t) (clamp01(p.words_fade) * 60)) * 16777619u;
@@ -802,7 +816,7 @@ void Face::prepare(const Pose &p) {
   if (key != this->last_key_ || all) {
     this->last_key_ = key;
     this->place_words_(p);
-    touch(this->words_y0_, this->words_y1_);
+    touch(WORDS_TOP, WORDS_BOTTOM);
   }
   const V3 gold = {0.80f, 0.50f, 0.185f}, dead = {0.42f, 0.56f, 0.48f}, hot = {1.0f, 0.34f, 0.10f};
   this->ink_ = pack(blend(blend(gold, dead, smooth(0.2f, 0.9f, this->cold_ / 255.0f)), hot, clamp01(this->heat_ / 255.0f * 0.8f)) * (0.35f + 0.65f * this->lit_ambient_));
@@ -819,7 +833,7 @@ void Face::prepare(const Pose &p) {
   this->row0_ = lo; this->row1_ = hi;
 }
 
-// ---------------------------------------------------------------- one row
+// Drawing a row of pixels
 
 void Face::eye_row_(const Eye &e, int y, uint32_t *line) {
   const int w = e.x1 - e.x0, r = (y - e.y0) * w;
@@ -840,7 +854,7 @@ void Face::eye_row_(const Eye &e, int y, uint32_t *line) {
     if (over < 8 && under < 8 && e.edge_b[x] - e.edge_t[x] > 2) {  // some eyeball shows
       const int fall = clampi((-over) >> 3, 0, 31);               // the upper lid throws a shadow
       const int shade = 92 + fall * 164 / 31;
-      int bl = ball[x] * shade >> 8;
+      const int brightness = ball[x] * shade >> 8;
       uint32_t f = 0;
       int rb = 255;
       const int px = (e.x0 + x) * 2 + 1 - e.ox + e.polar_n;
@@ -858,10 +872,9 @@ void Face::eye_row_(const Eye &e, int y, uint32_t *line) {
           rb = e.rball[r8];
         }
       }
-      c = add(this->ball_[bl * rb >> 8], f);
+      c = add(this->ball_[brightness * rb >> 8], f);
       if (cold > 0) {  // a statue's eye: smooth, blank, green
-        const int q = ball[x] * shade >> 8;
-        const uint32_t g = (uint32_t) clampi(40 + q * 300 / 255, 0, 420), rr = g * 150 >> 8, bb = g * 218 >> 8;
+        const uint32_t g = (uint32_t) clampi(40 + brightness * 300 / 255, 0, 420), rr = g * 150 >> 8, bb = g * 218 >> 8;
         c = mix(c, rr << 20 | g << 10 | bb, cold >= 252 ? 256 : cold);
       }
       const int gl = glint[x] * (cold > 128 ? 40 : 256) >> 8;
@@ -876,9 +889,7 @@ void Face::eye_row_(const Eye &e, int y, uint32_t *line) {
     for (int l = 1; l >= 0; l--) {
       const int behind = l ? under : over;
       if (behind <= -8) continue;
-      int d = behind >> 4;
-      if (d < 0) d = 0;
-      if (d >= e.lid_h) d = e.lid_h - 1;
+      const int d = clampi(behind >> 4, 0, e.lid_h - 1);
       uint32_t m = e.lid[l][d * w + x];
       if (glow && d < 12) m = add(m, this->warm_[glow * (l ? 170 : 210) * (12 - d) * (12 - d) / (144 * 256)]);
       c = behind >= 8 ? m : mix(c, m, (uint32_t) (behind + 8) * 16);
@@ -945,7 +956,7 @@ void Face::ring_row_(int y, uint32_t *line) {
 }
 
 void Face::words_row_(int y, uint32_t *line) {
-  if (y < this->words_y0_ || y > this->words_y1_) return;
+  if (y < WORDS_TOP || y > WORDS_BOTTOM) return;
   for (int i = 0; i < this->letters_; i++) {
     const Letter &t = this->letter_[i];
     const int ry = y - t.y;
@@ -955,9 +966,11 @@ void Face::words_row_(int y, uint32_t *line) {
     for (int x = -2; x < t.w + 2; x++) {
       const int sx = t.x + x;
       if (sx < 0 || sx >= W) continue;
-      const int a = at(x, ry) * t.ink >> 8;
+      const int center = at(x, ry);
+      const int a = center * t.ink >> 8;
       uint32_t c = line[sx];
-      const int cut = (at(x + 1, ry + 1) - at(x, ry)) * t.ink >> 8, lip = (at(x - 1, ry - 1) - at(x, ry)) * t.ink >> 8;
+      const int cut = (at(x + 1, ry + 1) - center) * t.ink >> 8;
+      const int lip = (at(x - 1, ry - 1) - center) * t.ink >> 8;
       if (cut > 0) c = dim(c, (uint32_t) (256 - (cut * 190 >> 8)));
       if (lip > 0) c = add(c, (uint32_t) (lip * 52 >> 8) << 20 | (uint32_t) (lip * 44 >> 8) << 10 | (uint32_t) (lip * 34 >> 8));
       if (a) {

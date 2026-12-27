@@ -1,58 +1,92 @@
 #!/usr/bin/env python3
-"""Turn the Cinzel font into the small glyph tables the board draws with.
+"""I run this only when I change the font or letter size.
 
-Only needed if you want another font or size:
     pip install pillow fonttools brotli
     python3 tools/bake_glyphs.py Cinzel.woff2 components/cerberus/glyphs.h
+
+The board can draw the letters straight from the tables in glyphs.h. It doesn't
+need the font file or any of these Python packages.
 """
-import io, sys
+
+import io
+import sys
+from pathlib import Path
+
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
 CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!?'-:&/%"
 SIZES = [("BIG", 21), ("SMALL", 16)]
-SS = 8  # drawn 8 times larger, then averaged down
+SCALE = 8  # I draw each letter larger first so the edges stay smooth when I shrink it.
+
 
 def load(path):
-    f = TTFont(path)
-    f.flavor = None
-    b = io.BytesIO(); f.save(b)
-    return b.getvalue()
+    """Convert the compressed font into a form Pillow can read."""
+    data = io.BytesIO()
+    with TTFont(path) as font:
+        font.flavor = None
+        font.save(data)
+    return data.getvalue()
+
+
+def draw_letter(font, char):
+    # Round outward and leave one extra pixel on each edge.
+    left, top, right, bottom = font.getbbox(char, anchor="ls")
+    x = left // SCALE - 1
+    y = top // SCALE - 1
+    width = (right + SCALE - 1) // SCALE + 1 - x
+    height = (bottom + SCALE - 1) // SCALE + 1 - y
+
+    image = Image.new("L", (width * SCALE, height * SCALE), 0)
+    ImageDraw.Draw(image).text((-x * SCALE, -y * SCALE), char, fill=255, font=font, anchor="ls")
+    return image.resize((width, height), Image.BOX), x, y
+
+
+def glyph_table(data, name, size):
+    font = ImageFont.truetype(io.BytesIO(data), size * SCALE)
+
+    # Quarter pixels keep the spacing accurate across a whole line of text.
+    def advance(char):
+        return round(font.getlength(char) / SCALE * 4)
+
+    cap_height = round(-font.getbbox("H", anchor="ls")[1] / SCALE)
+    yield f"constexpr int {name}_CAP = {cap_height};  // height of a capital, px"
+    yield f"constexpr int {name}_SPACE4 = {advance(' ')};  // width of a space, quarter px"
+    yield f"static const Glyph {name}_GLYPHS[] = {{"
+    pixels = bytearray()
+    for char in CHARS:
+        image, x, y = draw_letter(font, char)
+        literal = "\\'" if char == "'" else char
+        # The last number points to this letter's first byte in the pixel table.
+        yield f"    {{'{literal}', {image.width}, {image.height}, {x}, {y}, {advance(char)}, {len(pixels)}}},"
+        pixels.extend(image.tobytes())
+    yield "};"
+
+    yield f"static const uint8_t {name}_ALPHA[{len(pixels)}] = {{"
+    for start in range(0, len(pixels), 24):
+        yield "    " + ",".join(map(str, pixels[start:start + 24])) + ","
+    yield "};"
+    yield ""
+
 
 def main(src, dst):
     data = load(src)
-    out = ["// Made by tools/bake_glyphs.py from Cinzel (SIL Open Font License 1.1).",
-           "// Copyright 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)",
-           "#pragma once", "#include <cstdint>", "",
-           "namespace hound_core {", "",
-           "struct Glyph { char c; uint8_t w, h; int8_t left, top; uint8_t adv4; uint16_t at; };", ""]
-    for name, px in SIZES:
-        font = ImageFont.truetype(io.BytesIO(data), px * SS)
-        blob, rows = bytearray(), []
-        cap = None
-        for c in CHARS:
-            box = font.getbbox(c, anchor="ls")
-            x0 = (box[0] // SS) - 1; y0 = (box[1] // SS) - 1
-            x1 = -(-box[2] // SS) + 1; y1 = -(-box[3] // SS) + 1
-            w, h = x1 - x0, y1 - y0
-            im = Image.new("L", (w * SS, h * SS), 0)
-            ImageDraw.Draw(im).text((-x0 * SS, -y0 * SS), c, fill=255, font=font, anchor="ls")
-            im = im.resize((w, h), Image.BOX)
-            rows.append((c, w, h, x0, y0, round(font.getlength(c) / SS * 4), len(blob)))
-            blob += im.tobytes()
-            if c == "H": cap = -box[1] / SS
-        esc = lambda ch: "\\'" if ch == "'" else ch
-        out.append(f"constexpr int {name}_CAP = {round(cap)};  // height of a capital, px")
-        out.append(f"constexpr int {name}_SPACE4 = {round(font.getlength(' ') / SS * 4)};  // width of a space, quarter px")
-        out.append(f"static const Glyph {name}_GLYPHS[] = {{")
-        for c, w, h, l, t, a, at in rows:
-            out.append(f"    {{'{esc(c)}', {w}, {h}, {l}, {t}, {a}, {at}}},")
-        out.append("};")
-        out.append(f"static const uint8_t {name}_ALPHA[{len(blob)}] = {{")
-        for i in range(0, len(blob), 24):
-            out.append("    " + ",".join(str(b) for b in blob[i:i + 24]) + ",")
-        out.append("};"); out.append("")
-    out.append("}  // namespace hound_core")
-    open(dst, "w").write("\n".join(out) + "\n")
+    lines = [
+        "// Made by tools/bake_glyphs.py from Cinzel (SIL Open Font License 1.1).",
+        "// Copyright 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)",
+        "#pragma once",
+        "#include <cstdint>",
+        "",
+        "namespace hound_core {",
+        "",
+        "struct Glyph { char c; uint8_t w, h; int8_t left, top; uint8_t adv4; uint16_t at; };",
+        "",
+    ]
+    for name, size in SIZES:
+        lines.extend(glyph_table(data, name, size))
+    lines.append("}  // namespace hound_core")
+    Path(dst).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-main(sys.argv[1], sys.argv[2])
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])

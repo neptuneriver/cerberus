@@ -1,5 +1,5 @@
 #!/bin/bash
-# Asks for your Wi-Fi, makes a key, and writes secrets.yaml. Nothing leaves your Mac.
+# I run this on my Mac to save the Wi-Fi settings and make the key for Home Assistant.
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
@@ -14,7 +14,7 @@ read -r -s -p "Wi-Fi password (not shown): " pass; echo
 [ -n "$name" ] || { echo "The name is empty. Nothing written."; exit 1; }
 [ ${#pass} -ge 8 ] || { echo "A Wi-Fi password has at least 8 characters. Nothing written."; exit 1; }
 
-# YAML in single quotes: only a quote itself needs doubling.
+# An apostrophe in a Wi-Fi name or password needs to be written twice inside YAML single quotes.
 q=\'
 name=${name//$q/$q$q}
 pass=${pass//$q/$q$q}

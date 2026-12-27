@@ -1,5 +1,6 @@
-# Only the face, which tells its story because it has no lock to watch: no Wi-Fi, no Bluetooth, no settings.
-# firmware/cerberus-demo.bin was built from this file.
+# I use this version to see all the expressions without connecting to a lock.
+# It only loads the board settings. Wi-Fi and Bluetooth stay off.
+# The included firmware/cerberus-demo.bin was built from this file.
 
 substitutions:
   name: cerberus-demo
