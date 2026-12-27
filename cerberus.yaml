@@ -1,0 +1,16 @@
+# cerberus: the gatekeeper by the door
+#
+# Nothing here needs changing. What it watches is filled in on its page in Home Assistant.
+
+substitutions:
+  name: cerberus
+  friendly_name: Cerberus
+
+  # To taste
+  night_grace: 5min        # how long the door may stay open after dark before it turns red
+  day_grace: 0s            # the same by day. 0s means never
+  screen_rotation: "0"     # "180" if the board hangs upside down
+
+packages:
+  board: !include common/board.yaml
+  home: !include common/home.yaml

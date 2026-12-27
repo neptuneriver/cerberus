@@ -1,0 +1,83 @@
+# The board itself: Waveshare ESP32-S3-LCD-1.47 (screen, little light, button) and the face on it.
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  min_version: 2026.12.0
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [cerberus]
+
+spi:
+  clk_pin: 40
+  mosi_pin:
+    number: 45
+    ignore_strapping_warning: true
+
+display:
+  - platform: mipi_spi
+    id: panel
+    # The same 172 x 320 glass sits on Waveshare's C6 board, so that model fits. Only the pins differ.
+    model: WAVESHARE-ESP32-C6-LCD-1.47
+    cs_pin: 42
+    dc_pin: 41
+    reset_pin: 39
+    data_rate: 80MHz          # use 40MHz if you ever see specks or torn lines
+    color_depth: 16
+    rotation: ${screen_rotation}
+    auto_clear_enabled: false
+    update_interval: never    # cerberus draws by itself
+
+output:
+  - platform: ledc
+    id: backlight
+    pin: 48
+    frequency: 20000Hz
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: little_light
+    internal: true
+    pin: 38
+    num_leds: 1
+    chipset: ws2812
+    channel_colors: RGB
+    default_transition_length: 0s
+    restore_mode: ALWAYS_OFF
+
+binary_sensor:
+  - platform: gpio
+    id: boot_button
+    internal: true
+    pin:
+      number: 0
+      mode: INPUT_PULLUP
+      inverted: true
+      ignore_strapping_warning: true
+    filters:
+      - delayed_on_off: 20ms
+
+cerberus:
+  id: hound
+  display_id: panel
+  backlight: backlight
+  little_light: little_light
+  button: boot_button
+  night_grace: ${night_grace}
+  day_grace: ${day_grace}

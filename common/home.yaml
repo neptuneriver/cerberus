@@ -1,0 +1,137 @@
+# Everything that needs the house: Wi-Fi, Home Assistant, and the relay for the lock's Bluetooth.
+
+wifi:
+  ssid: !secret wifi_name
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret api_key
+  # Home Assistant leaving is the moment to stop trusting what it said.
+  on_client_connected:
+    - lambda: id(hound).client(client_info, true);
+  on_client_disconnected:
+    - lambda: id(hound).client(client_info, false);
+  actions:
+    # In Home Assistant: esphome.cerberus_say
+    - action: say
+      variables:
+        words: string
+        seconds: int
+      then:
+        - lambda: id(hound).say(words, seconds);
+
+ota:
+  - platform: esphome
+    encryption:               # the same key guards updates over Wi-Fi
+
+# Carries the lock's Bluetooth to Home Assistant, which holds the lock's key.
+esp32_ble_tracker:
+
+bluetooth_proxy:
+  active: true
+
+# Asked every ten seconds. If Home Assistant's computer dies without a goodbye, the silence gives it away.
+time:
+  - platform: homeassistant
+    id: heartbeat
+    update_interval: 10s
+
+cerberus:
+  # The boxes below. It tells its story until the lock is filled in.
+  watch:
+    lock: watch_lock
+    door: watch_door
+    person: watch_person
+    doorbell: watch_doorbell
+    battery: watch_battery
+  heartbeat: heartbeat
+  state:
+    name: "State"
+  alarm:
+    name: "Needs attention"
+  # Holding the button locks the door. Nothing in here can unlock it.
+  on_lock_request:
+    - homeassistant.action:
+        action: lock.lock
+        data:
+          entity_id: !lambda 'return id(hound).lock_name();'
+
+# Shown in Home Assistant
+text:
+  # What to watch, in Home Assistant's own names, like lock.front_door. The board remembers them.
+  - <<: &box
+      platform: template
+      mode: text
+      max_length: 120
+      optimistic: true
+      restore_value: true
+      entity_category: config
+    id: watch_lock
+    name: "Watch lock"
+    icon: mdi:lock
+  - <<: *box
+    id: watch_door
+    name: "Watch door"
+    icon: mdi:door
+  - <<: *box
+    id: watch_person
+    name: "Watch person"
+    icon: mdi:walk
+  - <<: *box
+    id: watch_doorbell
+    name: "Watch doorbell"
+    icon: mdi:doorbell
+  - <<: *box
+    id: watch_battery
+    name: "Watch battery"
+    icon: mdi:battery
+
+  - platform: template
+    name: "Say"
+    icon: mdi:comment-quote
+    mode: text
+    max_length: 48
+    optimistic: true
+    set_action:
+      - lambda: id(hound).say(x, 60);
+
+number:
+  - platform: template
+    name: "Brightness"
+    icon: mdi:brightness-6
+    min_value: 5
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: 80
+    entity_category: config
+    on_value:
+      - lambda: id(hound).set_brightness(x / 100.0f);
+  - platform: template
+    name: "Brightness at night"
+    icon: mdi:brightness-4
+    min_value: 0
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: 25
+    entity_category: config
+    on_value:
+      - lambda: id(hound).set_night_brightness(x / 100.0f);
+
+switch:
+  - platform: template
+    name: "Little light"
+    icon: mdi:led-on
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    turn_on_action:
+      - lambda: id(hound).set_little_light_on(true);
+    turn_off_action:
+      - lambda: id(hound).set_little_light_on(false);

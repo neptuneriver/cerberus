@@ -1,0 +1,12 @@
+# Only the face, which tells its story because it has no lock to watch: no Wi-Fi, no Bluetooth, no settings.
+# firmware/cerberus-demo.bin was built from this file.
+
+substitutions:
+  name: cerberus-demo
+  friendly_name: Cerberus demo
+  night_grace: 5min
+  day_grace: 0s
+  screen_rotation: "0"
+
+packages:
+  board: !include common/board.yaml
